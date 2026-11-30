@@ -14,6 +14,19 @@ enum Smoke {
     static func run() throws {
         let args = Array(CommandLine.arguments.dropFirst())
         switch args.first {
+        case "--grid-editions" where args.count == 3:
+            for (path, expected) in zip(args.dropFirst(), [OriginalGridEdition.extracted, .retail]) {
+                let identity = try GameIdentity.read(URL(fileURLWithPath: path))
+                try expect(identity.originalGridEdition == expected, "original GRID edition is identified")
+                try expect(identity.build == "32756", "original GRID build tag is shown")
+                try expect((try? identity.match()) == nil, "original GRID does not receive a Steam profile")
+                let draft = GameIdentity.issueURL(for: identity)
+                let body = URLComponents(url: draft, resolvingAgainstBaseURL: false)?.queryItems?
+                    .first(where: { $0.name == "body" })?.value ?? ""
+                try expect(body.contains(expected.rawValue) && !body.contains(identity.app.path),
+                           "issue includes the detected edition without the local path")
+                print("\(expected.rawValue) (\(identity.build), \(identity.architectureLabel))")
+            }
         case "--reject" where args.count > 1:
             for path in args.dropFirst() {
                 let identity = try GameIdentity.read(URL(fileURLWithPath: path))
@@ -58,6 +71,14 @@ enum Smoke {
                 try expect(body.contains(identity.sha256) && !body.contains(identity.app.path),
                            "issue contains the fingerprint without the local path")
                 try expect(rejectsModifiedBuild(identity), "modified release metadata is rejected")
+                let differentFingerprint = GameIdentity(
+                    app: identity.app, bundleID: identity.bundleID, version: identity.version,
+                    build: identity.build, executable: identity.executable, architectures: identity.architectures,
+                    sha256: String(repeating: "0", count: 64), originalGridEdition: identity.originalGridEdition
+                )
+                let fingerprintRequired = profile.requiredSHA256 != nil
+                try expect(((try? differentFingerprint.match()) == nil) == fingerprintRequired,
+                           "fingerprints are required only for profiles with executable-specific patches")
                 print("Matched \(profile.name) (\(profile.steamID))")
             }
             print("Smoke checks passed.")
@@ -68,7 +89,8 @@ enum Smoke {
         let differentBuild = GameIdentity(
             app: identity.app, bundleID: identity.bundleID, version: identity.version,
             build: identity.build + ".different", executable: identity.executable,
-            architectures: identity.architectures, sha256: identity.sha256
+            architectures: identity.architectures, sha256: identity.sha256,
+            originalGridEdition: identity.originalGridEdition
         )
         return (try? differentBuild.match()) == nil
     }

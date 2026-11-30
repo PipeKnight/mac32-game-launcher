@@ -10,9 +10,8 @@ struct GameProfile: Equatable, Sendable {
     let version: String
     let build: String
     let executable: String
-    let sha256: String
+    let requiredSHA256: String?
     let companion: String?
-    let companionSHA256: String?
     let adjacentData: String?
     let environment: [String: String]
     let playtest: String
@@ -22,8 +21,8 @@ struct GameProfile: Equatable, Sendable {
         .init(
             name: "GRID 2", steamID: "44350", bundleID: "com.feralinteractive.grid2reloaded",
             version: "1.0", build: "60249.16319", executable: "Grid 2",
-            sha256: "f7f456ce5ed7060e00be071d731301e383619edf34a106dc220cdcb0c806d808",
-            companion: nil, companionSHA256: nil, adjacentData: "Grid2Data",
+            requiredSHA256: "f7f456ce5ed7060e00be071d731301e383619edf34a106dc220cdcb0c806d808",
+            companion: nil, adjacentData: "Grid2Data",
             environment: ["MAC32_NATIVE_CARBON_QUEUE": "1", "MAC32_GRID2_COMPAT_STARTUP": "1"],
             playtest: "Completed an offline event and reloaded the Steam profile.",
             recommendedSettings: """
@@ -36,9 +35,8 @@ struct GameProfile: Equatable, Sendable {
             name: "Borderlands: The Pre-Sequel", steamID: "261640",
             bundleID: "com.aspyr.borderlandspresequel.steam",
             version: "1.0.7", build: "133511", executable: "BorderlandsPreSequel",
-            sha256: "a08e245ff7ff614ddbc13937a5372f38cd5fb5cf628eec5b2f7af4418ebad1d3",
+            requiredSHA256: nil,
             companion: "BorderlandsPreSequelsub",
-            companionSHA256: "1adbf1c7fcb5aaa8f5abc0444be27fb3dc688ffb12cea4104531e00c27b5b415",
             adjacentData: nil, environment: [:],
             playtest: "Played Welcome to Helios and reloaded the saved mission checkpoint.",
             recommendedSettings: """
@@ -51,8 +49,8 @@ struct GameProfile: Equatable, Sendable {
             name: "Colin McRae Rally", steamID: "287340",
             bundleID: "unity.Codemasters Software Ltd.Colin McRae Rally",
             version: "Unity Player version 4.3.4f1", build: "4.3.4f1", executable: "Colin McRae Rally",
-            sha256: "98eb0f3ede950c55076e407b31d169df41bc52c2eceb616ddcae76d68dc245f1",
-            companion: nil, companionSHA256: nil, adjacentData: nil,
+            requiredSHA256: "98eb0f3ede950c55076e407b31d169df41bc52c2eceb616ddcae76d68dc245f1",
+            companion: nil, adjacentData: nil,
             environment: ["MAC32_GUEST_THREAD_STATE": "1"],
             playtest: "Finished Australia Stage 1 offline and reloaded the championship standings and time.",
             recommendedSettings: """
@@ -72,6 +70,61 @@ struct LauncherError: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
+enum OriginalGridEdition: String, Sendable {
+    case retail = "GRID · Retail disk-image edition"
+    case extracted = "GRID · Extracted-data edition"
+    case unknown = "GRID · Unrecognized data layout"
+
+    static func detect(in app: URL, metadata: [String: Any]) -> Self {
+        let files = FileManager.default
+        let resources = app.appending(path: "Contents/Resources")
+        guard files.isReadableFile(atPath: resources.appending(path: "GRID.rsrc").path),
+              let entries = try? files.contentsOfDirectory(
+                  at: resources, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey],
+                  options: [.skipsHiddenFiles]
+              ) else { return .unknown }
+        let data = entries.contains { entry in
+            (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true &&
+                ["audio", "cars", "tracks"].allSatisfy { name in
+                    let directory = entry.appending(path: name)
+                    return (try? directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                }
+        }
+        let diskImage = entries.contains(where: isDiskImage)
+        let versionType = metadata["FeralVersionType"] as? String ??
+            (metadata["FeralVersionType"] as? NSNumber)?.stringValue
+        switch versionType {
+        case "0" where diskImage: return .retail
+        case "1" where data: return .extracted
+        case nil where diskImage && !data: return .retail
+        case nil where data && !diskImage: return .extracted
+        default: return .unknown
+        }
+    }
+
+    private static func isDiskImage(_ file: URL) -> Bool {
+        guard file.pathExtension.lowercased() == "dmg",
+              let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true, let size = values.fileSize, size >= 512,
+              let handle = try? FileHandle(forReadingFrom: file) else { return false }
+        defer { try? handle.close() }
+        do {
+            try handle.seek(toOffset: UInt64(size - 512))
+            return try handle.read(upToCount: 4) == Data("koly".utf8)
+        } catch {
+            return false
+        }
+    }
+
+    var launchStatus: String {
+        switch self {
+        case .retail: "No verified launch path for this retail edition. The original DVD check and online activation have not succeeded."
+        case .extracted: "This edition has completed an offline race in the compatibility runtime. Its launch profile is still being qualified for this app."
+        case .unknown: "The original GRID was detected, but its game data or edition metadata could not be identified."
+        }
+    }
+}
+
 struct GameIdentity: Sendable {
     let app: URL
     let bundleID: String
@@ -80,6 +133,7 @@ struct GameIdentity: Sendable {
     let executable: String
     let architectures: [String]
     let sha256: String
+    let originalGridEdition: OriginalGridEdition?
 
     static func read(_ selection: URL) throws -> Self {
         guard selection.isFileURL else {
@@ -108,11 +162,24 @@ struct GameIdentity: Sendable {
         guard selectedBundle || url.resolvingSymlinksInPath().path == binary.path else {
             throw LauncherError("Choose the .app or the main executable named in its Info.plist.")
         }
+        let grid = bundleID == "com.feralinteractive.grid.gr"
+        let build = grid ? gridBuild(in: app) : nil
         return Self(
             app: app, bundleID: bundleID, version: values["CFBundleShortVersionString"] as? String ?? "Unknown",
-            build: values["CFBundleVersion"] as? String ?? "Unknown", executable: executable,
-            architectures: architectures(of: binary), sha256: try hash(binary)
+            build: build ?? (values["CFBundleVersion"] as? String) ?? "Unknown", executable: executable,
+            architectures: architectures(of: binary), sha256: try hash(binary),
+            originalGridEdition: grid ? OriginalGridEdition.detect(in: app, metadata: values) : nil
         )
+    }
+
+    private static func gridBuild(in app: URL) -> String? {
+        let file = app.appending(path: "Contents/Resources/BuildTag.txt")
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: 64),
+              let line = String(data: data, encoding: .utf8)?.split(whereSeparator: \.isNewline).first,
+              !line.isEmpty, line.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+        return String(line)
     }
 
     static func binaryURL(in app: URL, named name: String) throws -> URL {
@@ -152,17 +219,25 @@ struct GameIdentity: Sendable {
     }
 
     func match() throws -> GameProfile {
+        if let originalGridEdition {
+            throw LauncherError(originalGridEdition.launchStatus)
+        }
         guard architectures.contains("i386"),
               let profile = GameProfile.supported.first(where: {
                   $0.bundleID == bundleID && $0.version == version && $0.build == build
-                      && $0.executable == executable && $0.sha256 == sha256
               }) else {
-            throw LauncherError("There’s no verified profile for this exact Mac build.")
+            throw LauncherError("There’s no verified profile for this Mac edition.")
         }
-        if let companion = profile.companion, let expected = profile.companionSHA256 {
+        if let requiredSHA256 = profile.requiredSHA256,
+           requiredSHA256 != sha256 || profile.executable != executable {
+            throw LauncherError("This edition needs a compatibility patch that has only been verified for a different executable build.")
+        }
+        if let companion = profile.companion {
             let binary = try Self.binaryURL(in: app, named: companion)
-            guard try Self.hash(binary) == expected else {
-                throw LauncherError("The game’s second executable doesn’t match the verified Steam build.")
+            let steamLibrary = binary.deletingLastPathComponent().appending(path: "libsteam_api.dylib")
+            guard Self.architectures(of: binary).contains("i386"),
+                  Self.architectures(of: steamLibrary).contains("i386") else {
+                throw LauncherError("This Steam edition needs an i386 game executable and Steam library.")
             }
         }
         if let data = profile.adjacentData,
@@ -181,13 +256,15 @@ struct GameIdentity: Sendable {
         func field(_ value: String) -> String {
             String(value.prefix(160)).components(separatedBy: .controlCharacters).joined(separator: " ")
         }
-        let details = identity.map {
-            """
-            Mac bundle: \(field($0.bundleID))
-            Version / build: \(field($0.version)) / \(field($0.build))
-            Architecture: \(field($0.architectureLabel))
-            Executable SHA-256: \($0.sha256)
-            """
+        let details = identity.map { game in
+            var fields = ["Mac bundle: \(field(game.bundleID))"]
+            if let edition = game.originalGridEdition { fields.append("Edition: \(edition.rawValue)") }
+            fields.append(contentsOf: [
+                "Version / build: \(field(game.version)) / \(field(game.build))",
+                "Architecture: \(field(game.architectureLabel))",
+                "Executable SHA-256: \(game.sha256)",
+            ])
+            return fields.joined(separator: "\n")
         } ?? """
             Game:
             Mac version / build:

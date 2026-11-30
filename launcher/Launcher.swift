@@ -247,6 +247,9 @@ private struct LauncherView: View {
             Label("This build isn’t supported yet", systemImage: "exclamationmark.circle.fill")
                 .font(.title3.bold()).foregroundStyle(.red)
             if let identity = model.identity {
+                if let edition = identity.originalGridEdition {
+                    Text(edition.rawValue).font(.headline)
+                }
                 Text("\(identity.bundleID) · \(identity.version) (\(identity.build)) · \(identity.architectureLabel)")
                     .textSelection(.enabled)
             }

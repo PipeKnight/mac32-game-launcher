@@ -6,7 +6,7 @@ A native Apple silicon launcher for selected 32-bit Intel Mac games. It starts t
 
 1. Sign in to Steam and install the original Mac game.
 2. Open **Mac32 Game Launcher**, click **Choose Game…** or drop the game's `.app` from Finder.
-3. The launcher detects the exact Mac build and loads its profile. Review any optional settings and click **Play**. Keep the original installation layout, including adjacent game data.
+3. The launcher identifies the Mac edition and loads a verified profile when available. Review any optional settings and click **Play**. Keep the original installation layout, including adjacent game data.
 
 **Supported Games…** lists the exact Mac editions and their playtest status. Use **Request Another Game…** from that list for a missing title. An unsupported build is shown in red, with **Create GitHub Issue…** to start a draft with the detected bundle ID, version, architecture and executable hash when available. The launcher doesn’t include your local path or send the report for you.
 
@@ -16,7 +16,9 @@ A native Apple silicon launcher for selected 32-bit Intel Mac games. It starts t
 | Borderlands: The Pre-Sequel (`261640`) | `1.0.7 (133511)` | Played **Welcome to Helios**, used **Save and Quit**, and reloaded the mission checkpoint. |
 | Colin McRae Rally (`287340`) | Unity `4.3.4f1` | Finished **Australia Stage 1** offline in a Ford Focus, 16th at `07:06.79`. After a normal quit, **Championship → Resume** restored the standings and time in a fresh process. |
 
-The two standalone builds of the original GRID are separate from Steam GRID 2 and are not recognized as that game. Offline smoke tests of the signed launch path reached GRID 2’s original intro and Borderlands’ title screen after the original **PLAY** button; their save results are from earlier compatibility playtests. Colin’s championship test used the launcher runtime and a disposable copy of the installation because the game saves inside its `.app`.
+The launcher identifies the original GRID’s retail disk-image and extracted-data editions separately from Steam GRID 2, even when the `.app` has been renamed. Both show their edition and the reason they are not yet launchable from this app. GRID 2 and Colin currently retain executable fingerprint checks for their compatibility patches. Borderlands uses verified release metadata and checks that the original companion executable and Steam library both have i386 slices.
+
+Offline smoke tests of the signed launch path reached GRID 2’s original intro and Borderlands’ title screen after the original **PLAY** button; their save results are from earlier compatibility playtests. Colin’s championship test used the launcher runtime and a disposable copy of the installation because the game saves inside its `.app`.
 
 ### Recommended settings and logs
 
