@@ -7,7 +7,8 @@ struct PreparedGame: Sendable {
     let log: URL
 
     static func prepare(
-        _ selection: GameIdentity, profile: GameProfile, runtime: URL, entitlements: URL, logs: URL
+        _ selection: GameIdentity, profile: GameProfile, runtime: URL, entitlements: URL, logs: URL,
+        freshPreferences: Bool = false
     ) throws -> Self {
         let identity = try GameIdentity.read(selection.app)
         guard try identity.match() == profile else {
@@ -28,7 +29,9 @@ struct PreparedGame: Sendable {
                 as? [String: Any] else {
             throw LauncherError("The bundled mac32 helper has an invalid Info.plist.")
         }
-        info["CFBundleIdentifier"] = profile.helperID
+        info["CFBundleIdentifier"] = freshPreferences
+            ? "\(profile.helperID).test\(UUID().uuidString)"
+            : profile.helperID
         info["CFBundleName"] = profile.name
         info["CFBundleDisplayName"] = profile.name
         info.removeValue(forKey: "CFBundleDocumentTypes")

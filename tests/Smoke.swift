@@ -14,6 +14,13 @@ enum Smoke {
     static func run() throws {
         let args = Array(CommandLine.arguments.dropFirst())
         switch args.first {
+        case "--reject" where args.count > 1:
+            for path in args.dropFirst() {
+                let identity = try GameIdentity.read(URL(fileURLWithPath: path))
+                try expect((try? identity.match()) == nil, "unsupported edition is rejected")
+                try expect(!identity.architectures.isEmpty, "unsupported edition still reports its architecture")
+                print("Rejected \(identity.bundleID) (\(identity.build), \(identity.architectureLabel))")
+            }
         case "--launch" where args.count == 4:
             let identity = try GameIdentity.read(URL(fileURLWithPath: args[1]))
             let profile = try identity.match()
@@ -21,7 +28,7 @@ enum Smoke {
             let game = try PreparedGame.prepare(
                 identity, profile: profile, runtime: contents.appending(path: "Helpers/Mac32.app"),
                 entitlements: contents.appending(path: "Resources/runtime.entitlements"),
-                logs: URL(fileURLWithPath: args[3])
+                logs: URL(fileURLWithPath: args[3]), freshPreferences: true
             )
             print(game.log.path)
             let exited = DispatchSemaphore(value: 0)

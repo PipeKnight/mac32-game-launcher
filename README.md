@@ -16,7 +16,7 @@ An unsupported build is shown in red. **Create GitHub Issue…** opens a draft i
 | Borderlands: The Pre-Sequel (`261640`) | `1.0.7 (133511)` | Played **Welcome to Helios**, used **Save and Quit**, and reloaded the mission checkpoint. |
 | Colin McRae Rally (`287340`) | Unity `4.3.4f1` | Finished **Australia Stage 2** and quit normally. The eight splits persisted across restart; the penalty-inclusive result was not verified on reload. |
 
-The table describes compatibility playtests. The two standalone builds of the original GRID are separate from Steam GRID 2 and are not recognized as that game. The signed launcher path has also been smoke-tested with GRID 2’s original intro and Colin’s original configuration window, main menu and normal quit. Those runs used disposable offline profiles and did not repeat the historical save tests.
+The table describes compatibility playtests. The two standalone builds of the original GRID are separate from Steam GRID 2 and are not recognized as that game. Offline smoke tests of the signed launch path reached GRID 2’s original intro, Borderlands’ title screen after the original **PLAY** button, and Colin’s original configuration window, main menu and normal quit. The save results in the table are from earlier compatibility playtests.
 
 ### Recommended settings and logs
 
@@ -49,4 +49,4 @@ xcrun swiftc -swift-version 6 -o build/smoke \
 build/smoke "/absolute/path/to/Grid 2.app"
 ```
 
-The settings regression uses a temporary copy. With Steam running, `build/smoke --launch <game.app> <launcher.app> <logs-directory>` exercises the same signed helper and launch arguments as the GUI; quit the game normally within two minutes.
+The settings regression uses a temporary copy. With Steam running, `build/smoke --launch <game.app> <launcher.app> <logs-directory>` exercises the same signed helper and launch arguments as the GUI, with a fresh macOS helper identity; quit the game normally within two minutes.

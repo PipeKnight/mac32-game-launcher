@@ -1,5 +1,7 @@
+import CoreFoundation
 import CryptoKit
 import Foundation
+import MachO
 
 struct GameProfile: Equatable, Sendable {
     let name: String
@@ -109,7 +111,7 @@ struct GameIdentity: Sendable {
         return Self(
             app: app, bundleID: bundleID, version: values["CFBundleShortVersionString"] as? String ?? "Unknown",
             build: values["CFBundleVersion"] as? String ?? "Unknown", executable: executable,
-            architectures: try architectures(of: binary), sha256: try hash(binary)
+            architectures: architectures(of: binary), sha256: try hash(binary)
         )
     }
 
@@ -124,19 +126,19 @@ struct GameIdentity: Sendable {
         return binary
     }
 
-    private static func architectures(of binary: URL) throws -> [String] {
-        let tool = Process()
-        let output = Pipe()
-        tool.executableURL = URL(fileURLWithPath: "/usr/bin/lipo")
-        tool.arguments = ["-archs", binary.path]
-        tool.standardOutput = output
-        tool.standardError = FileHandle.nullDevice
-        try tool.run()
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        tool.waitUntilExit()
-        // A script or non-Mach-O can still be reported as an unsupported build.
-        guard tool.terminationStatus == 0 else { return [] }
-        return String(decoding: data, as: UTF8.self).split(whereSeparator: \.isWhitespace).map(String.init)
+    private static func architectures(of binary: URL) -> [String] {
+        let types = CFBundleCopyExecutableArchitecturesForURL(binary as CFURL) as? [NSNumber] ?? []
+        return types.map { type in
+            switch type.int32Value {
+            case CPU_TYPE_I386: "i386"
+            case CPU_TYPE_X86_64: "x86_64"
+            case CPU_TYPE_ARM64: "arm64"
+            case CPU_TYPE_ARM: "arm"
+            case CPU_TYPE_POWERPC: "ppc"
+            case CPU_TYPE_POWERPC64: "ppc64"
+            default: "CPU 0x\(String(type.uint32Value, radix: 16))"
+            }
+        }
     }
 
     static func hash(_ binary: URL) throws -> String {
