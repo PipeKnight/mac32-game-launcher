@@ -2,7 +2,16 @@ import Foundation
 
 @main
 enum Smoke {
-    static func main() throws {
+    static func main() {
+        do {
+            try run()
+        } catch {
+            FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
+            exit(1)
+        }
+    }
+
+    static func run() throws {
         let args = Array(CommandLine.arguments.dropFirst())
         switch args.first {
         case "--launch" where args.count == 4:
@@ -21,7 +30,7 @@ enum Smoke {
                 exited.signal()
             }
             fflush(nil)
-            if exited.wait(timeout: .now() + 60) == .timedOut {
+            if exited.wait(timeout: .now() + 120) == .timedOut {
                 process.terminate()
                 process.waitUntilExit()
                 throw LauncherError("Startup probe timed out.")

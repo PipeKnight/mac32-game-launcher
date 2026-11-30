@@ -31,3 +31,4 @@ mac32-carbon-fs-volume-info.patch
 mac32-carbon-catalog-partial.patch
 mac32-grid-timedwait.patch
 mac32-grid-qtkit-startup.patch
+mac32-string-iterator-range.patch

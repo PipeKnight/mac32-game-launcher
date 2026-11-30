@@ -56,9 +56,15 @@ final class LauncherModel {
         if FileManager.default.fileExists(atPath: steamLibrary.path) {
             panel.directoryURL = steamLibrary
         }
-        panel.begin { response in
+        let completed: (NSApplication.ModalResponse) -> Void = { response in
+            panel.orderOut(nil)
             guard response == .OK, let url = panel.url else { return }
             self.inspect(url)
+        }
+        if let window = NSApp.keyWindow {
+            panel.beginSheetModal(for: window, completionHandler: completed)
+        } else {
+            panel.begin(completionHandler: completed)
         }
     }
 

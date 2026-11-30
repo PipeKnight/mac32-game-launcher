@@ -1,0 +1,25 @@
+diff --git a/guest/rtstring.c b/guest/rtstring.c
+--- a/guest/rtstring.c
++++ b/guest/rtstring.c
+@@ -517,3 +517,21 @@
+ }
+ const char *_ZNKSs5beginEv(const void *s) { return D(s); }
+ const char *_ZNKSs3endEv(const void *s) { return D(s) + R(s)->len; }
++
++// Darwin i386 passes this single-pointer iterator by value and returns it in eax.
++// The internal accessors do not detach a shared backing store.
++char *_ZNKSs9_M_ibeginEv(const void *s) { return D(s); }
++char *_ZNKSs7_M_iendEv(const void *s) { return D(s) + R(s)->len; }
++
++void *_ZNSs7replaceEN9__gnu_cxx17__normal_iteratorIPcSsEES2_NS0_IPKcSsEES5_(
++	void *s, char *first, char *last, const char *source, const char *source_end)
++{
++	return _ZNSs7replaceEmmPKcm(s, first - D(s), last - first, source, source_end - source);
++}
++
++void *_ZNSs7replaceEN9__gnu_cxx17__normal_iteratorIPcSsEES2_S1_S1_(
++	void *s, char *first, char *last, const char *source, const char *source_end)
++{
++	return _ZNSs7replaceEN9__gnu_cxx17__normal_iteratorIPcSsEES2_NS0_IPKcSsEES5_(
++		s, first, last, source, source_end);
++}

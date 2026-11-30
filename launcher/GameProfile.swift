@@ -80,6 +80,9 @@ struct GameIdentity: Sendable {
     let sha256: String
 
     static func read(_ selection: URL) throws -> Self {
+        guard selection.isFileURL else {
+            throw LauncherError("Choose a game installed on this Mac.")
+        }
         let url = selection.standardizedFileURL
         let directory = url.deletingLastPathComponent()
         let contents = directory.deletingLastPathComponent()
