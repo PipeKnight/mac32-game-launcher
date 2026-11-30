@@ -1,0 +1,18 @@
+diff --git a/src/carbon_windows.m b/src/carbon_windows.m
+--- a/src/carbon_windows.m
++++ b/src/carbon_windows.m
+@@ -1554,6 +1554,12 @@
+ static void w_BringToFront(void *handle)
+ {
+ 	WindowRef native = native_nib_window(handle);
+-	if (native) BringToFront(native);
+-	else w_ShowWindow(handle);
++	if (native) {
++		BringToFront(native);
++		return;
++	}
++	NSWindow *window = cocoa_window(handle);
++	// Reorder hidden Carbon windows without making them visible in AppKit.
++	move_carbon_window(window, 0);
++	if (window.visible) [window orderFront:nil];
+ }

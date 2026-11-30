@@ -1,0 +1,46 @@
+diff --git a/src/carbon_windows.m b/src/carbon_windows.m
+--- a/src/carbon_windows.m
++++ b/src/carbon_windows.m
+@@ -1551,6 +1551,34 @@
+ 	[window makeKeyAndOrderFront:nil];
+ }
+ 
++static void finish_grid_splash(NSWindow *game)
++{
++	if (![game isKindOfClass:[Mac32CarbonWindow class]] ||
++	    !game.visible || ![game.title isEqualToString:@"GRID"] ||
++	    NSWidth(game.frame) <= 256 || NSHeight(game.frame) <= 256)
++		return;
++
++	extern void *guest_main_cfbundle(void);
++	CFBundleRef bundle = guest_main_cfbundle();
++	CFStringRef identity = bundle ? CFBundleGetIdentifier(bundle) : NULL;
++	if (!identity || !CFEqual(identity, CFSTR("com.feralinteractive.grid.gr")))
++		return;
++
++	const uint32_t splash_attributes = kWindowCompositingAttribute |
++		kWindowHighResolutionCapableAttribute | kWindowAsyncDragAttribute |
++		kWindowStandardHandlerAttribute;
++	for (Mac32CarbonWindow *window in carbon_window_order) {
++		if (window.visible && window.carbonClass == kPlainWindowClass &&
++		    window.carbonAttributes == splash_attributes &&
++		    NSWidth(window.frame) == 256 && NSHeight(window.frame) == 256) {
++			// GRID raises its render window without closing the startup pane.
++			w_HideWindow(window);
++			LOG("GRID: hid startup pane on render-window handoff\n");
++			return;
++		}
++	}
++}
++
+ static void w_BringToFront(void *handle)
+ {
+ 	WindowRef native = native_nib_window(handle);
+@@ -1561,6 +1589,7 @@
+ 	NSWindow *window = cocoa_window(handle);
+ 	// Reorder hidden Carbon windows without making them visible in AppKit.
+ 	move_carbon_window(window, 0);
++	finish_grid_splash(window);
+ 	if (window.visible) [window orderFront:nil];
+ }
+ 
