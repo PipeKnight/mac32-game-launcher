@@ -141,6 +141,7 @@ final class LauncherModel {
 private struct LauncherView: View {
     @Bindable var model: LauncherModel
     @State private var dropHighlighted = false
+    @State private var showingSupportedGames = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -156,15 +157,19 @@ private struct LauncherView: View {
                 unsupportedCard(unsupported)
             }
             Spacer(minLength: 0)
+            if let status = model.status {
+                Text(status).foregroundStyle(.secondary).textSelection(.enabled)
+            }
             HStack {
-                if let status = model.status {
-                    Text(status).foregroundStyle(.secondary).textSelection(.enabled)
-                }
+                Button("Supported Games…") { showingSupportedGames = true }
                 Spacer()
                 Button("Show Logs", action: model.showLogs)
             }
         }
         .padding(24)
+        .sheet(isPresented: $showingSupportedGames) {
+            SupportedGamesView()
+        }
     }
 
     private var dropZone: some View {
@@ -197,7 +202,7 @@ private struct LauncherView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label(profile.name, systemImage: "checkmark.circle.fill")
                 .font(.title3.bold()).foregroundStyle(.green)
-            Text("Steam · \(profile.build) · mac32 via Rosetta").font(.subheadline)
+            Text("\(profile.editionLabel) · mac32 via Rosetta").font(.subheadline)
             Text(profile.playtest).foregroundStyle(.secondary)
             Divider()
             Text("Recommended settings").font(.headline)
@@ -227,5 +232,34 @@ private struct LauncherView: View {
             Text(reason).foregroundStyle(.secondary)
             Link("Create GitHub Issue…", destination: GameIdentity.issueURL(for: model.identity))
         }
+    }
+}
+
+private struct SupportedGamesView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Supported Games").font(.title2.bold())
+            Text("Choose the original Mac installation for one of these editions.")
+                .foregroundStyle(.secondary)
+            List(GameProfile.supported, id: \.helperID) { profile in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(profile.name).font(.headline)
+                    Text(profile.editionLabel).foregroundStyle(.secondary)
+                    Text(profile.playtest).font(.callout)
+                }
+                .padding(.vertical, 4)
+            }
+            .listStyle(.bordered)
+            HStack {
+                Link("Request Another Game…", destination: GameIdentity.issueURL(for: nil))
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24)
+        .frame(width: 520, height: 410)
     }
 }

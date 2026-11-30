@@ -8,7 +8,7 @@ A native Apple silicon launcher for selected 32-bit Intel Mac games. It starts t
 2. Open **Mac32 Game Launcher**, click **Choose Game…** or drop the game's `.app` from Finder.
 3. The launcher detects the exact Mac build and loads its profile. Review any optional settings and click **Play**. Keep the original installation layout, including adjacent game data.
 
-An unsupported build is shown in red. **Create GitHub Issue…** opens a draft in this private repository. It includes the detected bundle ID, version, architecture and executable hash when available. The launcher doesn’t include your local path or send the report for you.
+**Supported Games…** lists the exact Mac editions and their playtest status. Use **Request Another Game…** from that list for a missing title. An unsupported build is shown in red, with **Create GitHub Issue…** to start a draft with the detected bundle ID, version, architecture and executable hash when available. The launcher doesn’t include your local path or send the report for you.
 
 | Steam edition | Mac build | Playtest on Apple M4, macOS 15.7.7 |
 | --- | --- | --- |

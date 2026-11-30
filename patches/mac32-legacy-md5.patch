@@ -1,0 +1,36 @@
+--- a/src/legacy_crypto.c
++++ b/src/legacy_crypto.c
+@@ -1,6 +1,7 @@
+ // OpenSSL 0.9.8 guest objects, backed by the system libcrypto. The guest
+ // can write the public modulus and exponent into its old RSA structure.
+ #include "thunks.h"
++#include <CommonCrypto/CommonDigest.h>
+ #include <Security/Security.h>
+ #include <dlfcn.h>
+ #include <pthread.h>
+@@ -159,6 +160,17 @@
+ 	return valid;
+ }
+ 
++static g32 w_MD5(const void *data, uint32_t size, unsigned char *output)
++{
++	static __thread g32 scratch;
++	if (!output) {
++		if (!scratch) scratch = gmalloc(CC_MD5_DIGEST_LENGTH);
++		if (!scratch) return 0;
++		output = G2H(scratch);
++	}
++	return H2G(CC_MD5(data, size, output));
++}
++
+ // RIPEMD160_CTX uses 24 uint32_t fields in both libcrypto versions.
+ static g32 w_RIPEMD160(const void *data, uint32_t size, unsigned char *output)
+ {
+@@ -190,6 +202,7 @@
+ 	G("_BN_bin2bn", w_BN_bin2bn, "u:piu"),
+ 	G("_RSA_new", w_RSA_new, "u:"), G("_RSA_free", w_RSA_free, "v:u"),
+ 	G("_RSA_verify", w_RSA_verify, "i:ipupup"),
++	G("_MD5", w_MD5, "u:pup"),
+ 	G("_RIPEMD160", w_RIPEMD160, "u:pup"),
+ 	G("_RIPEMD160_Init", w_RIPEMD160_Init, "i:p"),
+ 	G("_RIPEMD160_Update", w_RIPEMD160_Update, "i:ppu"),

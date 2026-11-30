@@ -64,6 +64,7 @@ struct GameProfile: Equatable, Sendable {
     ]
 
     var helperID: String { "org.pipeknight.macgamecompat.steam\(steamID)" }
+    var editionLabel: String { "Steam \(steamID) · Mac build \(build)" }
     var offersTessellationFix: Bool { steamID == "44350" }
 }
 
