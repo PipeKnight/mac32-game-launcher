@@ -1,0 +1,143 @@
+diff --git a/src/legacy.m b/src/legacy.m
+index 2390085..1e57aca 100644
+--- a/src/legacy.m
++++ b/src/legacy.m
+@@ -2376,6 +2376,130 @@ static OSStatus w_PBHGetDirAccessSync(struct dir_access32 *io)
+ 	return io->result;
+ }
+ 
++struct __attribute__((packed, aligned(2))) catalog_info32 {
++	uint8_t queue_header[16];
++	int16_t result;
++	g32 name;
++	int16_t volume, file_ref;
++	uint16_t version;
++	int16_t index;
++	uint8_t attributes, access, finder[16];
++	uint32_t node;
++	union {
++		struct __attribute__((packed, aligned(2))) {
++			uint16_t data_start;
++			int32_t data_size, data_allocated;
++			uint16_t resource_start;
++			int32_t resource_size, resource_allocated;
++		} file;
++		struct { uint16_t valence, reserved[9]; } directory;
++	} details;
++	uint32_t created, modified, backup;
++	uint8_t extended_finder[16];
++	uint32_t parent;
++	int32_t clump;
++};
++
++_Static_assert(sizeof(struct catalog_info32) == 108 &&
++	offsetof(struct catalog_info32, name) == 18 &&
++	offsetof(struct catalog_info32, index) == 28 &&
++	offsetof(struct catalog_info32, node) == 48 &&
++	offsetof(struct catalog_info32, parent) == 100, "i386 CInfoPBRec");
++
++static OSStatus catalog_index_ref(const FSRef *directory, unsigned index, FSRef *out)
++{
++	FSIterator iterator;
++	OSStatus status = FSOpenIterator(directory, kFSIterateFlat, &iterator);
++	if (status) return status;
++	for (;;) {
++		FSRef entries[16];
++		ItemCount count = 0, requested = MIN(index, sizeof entries / sizeof entries[0]);
++		status = FSGetCatalogInfoBulk(iterator, requested, &count, NULL,
++			kFSCatInfoNone, NULL, entries, NULL, NULL);
++		if (status != noErr && status != errFSNoMoreItems) break;
++		if (count == index) { *out = entries[count - 1]; status = noErr; break; }
++		if (!count || status == errFSNoMoreItems) { status = fnfErr; break; }
++		index -= count;
++	}
++	FSCloseIterator(iterator);
++	return status;
++}
++
++static OSStatus catalog_info_ref(const struct catalog_info32 *io, FSRef *out)
++{
++	const unsigned char *name = G2H(io->name);
++	if (!io->index) {
++		if (name && name[0] && (name[1] == '/' || memchr(name + 1, ':', name[0]))) {
++			CFURLRef url;
++			OSStatus status = fsspec_path_url(io->volume, io->node, name, &url);
++			if (status) return status;
++			status = ref_from_file_url(url, out);
++			CFRelease(url);
++			return status;
++		}
++		return make_ref_from_pascal_name(io->volume, io->node, name, out);
++	}
++	OSStatus status = fsspec_base_ref(io->volume, io->node, out);
++	return status || io->index < 0 ? status : catalog_index_ref(out, (unsigned)io->index, out);
++}
++
++static OSStatus fill_catalog_info32(struct catalog_info32 *io)
++{
++	FSRef ref;
++	OSStatus status = catalog_info_ref(io, &ref);
++	if (status) return status;
++	FSCatalogInfo catalog = {0};
++	HFSUniStr255 name;
++	status = FSGetCatalogInfo(&ref, kFSCatInfoNodeFlags | kFSCatInfoParentDirID |
++		kFSCatInfoNodeID | kFSCatInfoCreateDate | kFSCatInfoContentMod | kFSCatInfoBackupDate |
++		kFSCatInfoFinderInfo | kFSCatInfoFinderXInfo | kFSCatInfoValence |
++		kFSCatInfoDataSizes | kFSCatInfoRsrcSizes | kFSCatInfoSharingFlags | kFSCatInfoUserPrivs,
++		&catalog, io->name ? &name : NULL, NULL, NULL);
++	if (status) return status;
++	bool directory = (catalog.nodeFlags & kFSNodeIsDirectoryMask) != 0;
++	if (io->index < 0 && !directory) return dirNFErr;
++	if (io->name) {
++		unsigned char encoded_name[64];
++		CFStringRef string = CFStringCreateWithCharacters(NULL, name.unicode, name.length);
++		if (!string) return memFullErr;
++		Boolean encoded = CFStringGetPascalString(string, encoded_name, sizeof encoded_name, kCFStringEncodingMacRoman);
++		CFRelease(string);
++		if (!encoded) return bdNamErr;
++		memcpy(G2H(io->name), encoded_name, (size_t)encoded_name[0] + 1);
++	}
++
++	io->file_ref = 0;	// FSGetCatalogInfo exposes open flags, not fork reference numbers.
++	io->attributes = (uint8_t)catalog.nodeFlags | (directory ? catalog.sharingFlags : 0);
++	io->access = catalog.userPrivileges;
++	memcpy(io->finder, catalog.finderInfo, sizeof io->finder);
++	io->node = catalog.nodeID;
++	if (directory) {
++		io->details.directory.valence = (uint16_t)MIN(catalog.valence, UINT16_MAX);
++	} else {
++		io->details.file.data_start = io->details.file.resource_start = 0;
++		io->details.file.data_size = (int32_t)MIN(catalog.dataLogicalSize, (uint64_t)INT32_MAX);
++		io->details.file.data_allocated = (int32_t)MIN(catalog.dataPhysicalSize, (uint64_t)INT32_MAX);
++		io->details.file.resource_size = (int32_t)MIN(catalog.rsrcLogicalSize, (uint64_t)INT32_MAX);
++		io->details.file.resource_allocated = (int32_t)MIN(catalog.rsrcPhysicalSize, (uint64_t)INT32_MAX);
++		io->clump = 0;
++	}
++	io->created = legacy_volume_date(catalog.createDate);
++	io->modified = legacy_volume_date(catalog.contentModDate);
++	io->backup = legacy_volume_date(catalog.backupDate);
++	memcpy(io->extended_finder, catalog.extFinderInfo, sizeof io->extended_finder);
++	io->parent = catalog.parentDirID;
++	return noErr;
++}
++
++static OSStatus w_PBGetCatInfoSync(struct catalog_info32 *io)
++{
++	if (!io) return paramErr;
++	OSStatus status = fill_catalog_info32(io);
++	LOG("Carbon: PBGetCatInfoSync volume %d, index %d -> %d\n", io->volume, io->index, (int)status);
++	io->result = (OSErr)status;
++	return io->result;
++}
++
+ static void unpack_catalog_info(FSCatalogInfo *host, const unsigned char *guest, FSCatalogInfoBitmap fields)
+ {
+ 	const size_t permissions = offsetof(FSCatalogInfo, permissions);
+@@ -2850,6 +2974,7 @@ static struct hfn legacy_fns[] = {
+ 	G("_PBHGetVInfoSync", w_PBHGetVInfoSync, "i:p"),
+ 	G("_PBHGetVolParmsSync", w_PBHGetVolParmsSync, "i:p"),
+ 	G("_PBHGetDirAccessSync", w_PBHGetDirAccessSync, "i:p"),
++	G("_PBGetCatInfoSync", w_PBGetCatInfoSync, "i:p"),
+ 	G("_FSIterateForks", w_FSIterateForks, "i:ppppp"),
+ 	G("_FSCreateFork", w_FSCreateFork, "i:pup"),
+ 	G("_FSAllocateFork", w_FSAllocateFork, "i:iuullp"),

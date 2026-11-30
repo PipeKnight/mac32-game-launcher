@@ -1,0 +1,71 @@
+diff --git a/src/media_bridge.c b/src/media_bridge.c
+index 8cc1e02..3e7176f 100644
+--- a/src/media_bridge.c
++++ b/src/media_bridge.c
+@@ -792,6 +792,57 @@ static int w_GraphicsExportDoExport(g32 handle, uint32_t *written)
+ 	return status;
+ }
+ 
++struct qt_task_callback {
++	g32 callback, refcon;
++	struct qt_task_callback *next;
++};
++static pthread_mutex_t qt_task_lock = PTHREAD_MUTEX_INITIALIZER;
++static struct qt_task_callback *qt_task_callbacks;
++
++// Caller holds qt_task_lock.
++static struct qt_task_callback **qt_task_callback_link(g32 callback, g32 refcon)
++{
++	struct qt_task_callback **link = &qt_task_callbacks;
++	while (*link && ((*link)->callback != callback || (*link)->refcon != refcon))
++		link = &(*link)->next;
++	return link;
++}
++
++static int w_QTInstallNextTaskNeededSoonerCallback(g32 callback, int32_t scale,
++	uint32_t flags, g32 refcon)
++{
++	(void)flags;	// Reserved by QuickTime.
++	if (!callback || scale <= 0) return paramErr;
++
++	// Keep registrations removable even when no legacy Movie task is scheduled.
++	// An install alone does not request a wakeup.
++	pthread_mutex_lock(&qt_task_lock);
++	struct qt_task_callback **link = qt_task_callback_link(callback, refcon);
++	if (!*link) {
++		struct qt_task_callback *registration = malloc(sizeof *registration);
++		if (!registration) {
++			pthread_mutex_unlock(&qt_task_lock);
++			return memFullErr;
++		}
++		*registration = (struct qt_task_callback){.callback = callback, .refcon = refcon};
++		*link = registration;
++	}
++	pthread_mutex_unlock(&qt_task_lock);
++	return noErr;
++}
++
++static int w_QTUninstallNextTaskNeededSoonerCallback(g32 callback, g32 refcon)
++{
++	pthread_mutex_lock(&qt_task_lock);
++	struct qt_task_callback **link = qt_task_callback_link(callback, refcon);
++	struct qt_task_callback *registration = *link;
++	if (registration) *link = registration->next;
++	pthread_mutex_unlock(&qt_task_lock);
++	if (!registration) return paramErr;
++	free(registration);
++	return noErr;
++}
++
+ static void w_MoviesTask(g32 movie, int32_t milliseconds)
+ {
+ 	(void)milliseconds;
+@@ -803,6 +854,8 @@ static struct hfn media[] = {
+ 	R("_QTGetTimeInterval", t_QTGetTimeInterval),
+ 	R("_QTMakeTimeWithTimeInterval", t_QTMakeTimeWithTimeInterval),
+ 	G("_MoviesTask", w_MoviesTask, "v:ui"),
++	G("_QTInstallNextTaskNeededSoonerCallback", w_QTInstallNextTaskNeededSoonerCallback, "i:uiuu"),
++	G("_QTUninstallNextTaskNeededSoonerCallback", w_QTUninstallNextTaskNeededSoonerCallback, "i:uu"),
+ 	G("_QTNewDataReferenceFromFSRef", w_QTNewDataReferenceFromFSRef, "i:pupp"),
+ 	G("_QTNewDataReferenceFromFullPathCFString", w_QTNewDataReferenceFromFullPathCFString, "i:oiupp"),
+ 	G("_GetGraphicsImporterForDataRef", w_GetGraphicsImporterForDataRef, "i:uup"),

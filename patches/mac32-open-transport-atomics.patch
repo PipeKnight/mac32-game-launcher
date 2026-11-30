@@ -1,0 +1,32 @@
+diff --git a/src/libc3.c b/src/libc3.c
+index ebd087d..3843586 100644
+--- a/src/libc3.c
++++ b/src/libc3.c
+@@ -467,6 +467,18 @@ static uint64_t w_AbsoluteToNanoseconds(uint64_t t)
+ 	if (!tb.denom) mach_timebase_info(&tb);
+ 	return t * tb.numer / tb.denom;
+ }
++static int w_OTCompareAndSwap8(uint32_t old_value, uint32_t new_value, volatile uint8_t *destination)
++{
++	return __sync_bool_compare_and_swap(destination, (uint8_t)old_value, (uint8_t)new_value);
++}
++
++static int w_OTAtomicClearBit(volatile uint8_t *byte, uint32_t bit)
++{
++	if (bit >= 8) return 0;
++	uint8_t mask = (uint8_t)(1u << bit);	// Open Transport numbers bits from the LSB.
++	return (__sync_fetch_and_and(byte, (uint8_t)~mask) & mask) != 0;
++}
++
+ static int32_t w_OTAtomicAdd32(int32_t v, volatile int32_t *p) { return __sync_add_and_fetch(p, v); }
+ // MPCriticalRegionID -> handle holding a recursive host mutex
+ static void t_MPCreateCriticalRegion(uint32_t *args, struct hres *r)
+@@ -802,6 +814,8 @@ static struct hfn libc3[] = {
+ 	R("_TempHLock", t_TempHLockUnlock), R("_TempHUnlock", t_TempHLockUnlock),
+ 	G("_UpTime", w_UpTime, "l:"), G("_AbsoluteToNanoseconds", w_AbsoluteToNanoseconds, "l:l"),
+ 	G("_OTAtomicAdd32", w_OTAtomicAdd32, "i:ip"),
++	G("_OTCompareAndSwap8", w_OTCompareAndSwap8, "i:uup"),
++	G("_OTAtomicClearBit", w_OTAtomicClearBit, "i:pu"),
+ 	R("_MPCreateCriticalRegion", t_MPCreateCriticalRegion), R("_MPDeleteCriticalRegion", t_MPDeleteCriticalRegion),
+ 	R("_MPEnterCriticalRegion", t_MPEnterCriticalRegion), R("_MPExitCriticalRegion", t_MPExitCriticalRegion),
+ 	R("_HideCursor", t_HideCursor), R("_ShowCursor", t_ShowCursor),

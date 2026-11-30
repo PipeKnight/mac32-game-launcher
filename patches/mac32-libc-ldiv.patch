@@ -1,0 +1,10 @@
+diff --git a/src/legacy.m b/src/legacy.m
+--- a/src/legacy.m
++++ b/src/legacy.m
+@@ -3113,4 +3113,5 @@
+ 	G("_nrand48", w_nrand48, "i:p"), G("_jrand48", w_jrand48, "i:p"), G("_erand48", w_erand48, "d:p"),
+-	R("_div", t_div), R("_lldiv", t_lldiv),
++	// Guest int and long are both 32-bit; both pairs return in EAX:EDX.
++	R("_div", t_div), R("_ldiv", t_div), R("_lldiv", t_lldiv),
+ 	G("_dirname", w_dirname, "S:p"), G("_basename", w_basename, "S:p"),
+ 	G("_daemon", w_daemon, "i:ii"), G("_daemon$1050", w_daemon, "i:ii"),

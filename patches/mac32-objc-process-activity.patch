@@ -1,0 +1,21 @@
+diff --git a/src/objc.m b/src/objc.m
+index 31f0013..6e47cf3 100644
+--- a/src/objc.m
++++ b/src/objc.m
+@@ -683,7 +683,15 @@ static void call_host(id target, Class super_cls, SEL hsel, const char *selname,
+ 		}
+ 		const char *t = [sig getArgumentTypeAtIndex:i];
+ 		memset(buf, 0, sizeof buf);
+-		ga += arg_g2h(t, ga, buf, &outp[i]);
++		if (i == 2 && !strcmp(selname, "beginActivityWithOptions:reason:") &&
++		    [target isKindOfClass:[NSProcessInfo class]]) {
++			// NSActivityOptions is uint64_t on i386 too, unlike NSUInteger.
++			memcpy(buf, ga, sizeof(NSActivityOptions));
++			ga += sizeof(NSActivityOptions) / sizeof(*ga);
++			outp[i] = 0;
++		} else {
++			ga += arg_g2h(t, ga, buf, &outp[i]);
++		}
+ 		if (outp[i]) {			// id * out-parameter
+ 			outv[i] = nil;
+ 			id *p = &outv[i];

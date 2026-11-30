@@ -1,0 +1,3363 @@
+diff --git a/Makefile b/Makefile
+index c998dea..d03e0d4 100644
+--- a/Makefile
++++ b/Makefile
+@@ -2,7 +2,7 @@
+ CC = clang
+ CFLAGS = -arch x86_64 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations \
+          -DGL_SILENCE_DEPRECATION -Wno-missing-field-initializers
+-LDFLAGS = -arch x86_64 -lffi -lcurl -liconv -lz -framework Foundation -framework AppKit -framework WebKit -framework Carbon -framework AVFoundation -framework CoreMedia \
++LDFLAGS = -arch x86_64 -lffi -lcurl -liconv -licucore -lz -framework Foundation -framework AppKit -framework WebKit -framework CoreServices -framework Carbon -framework AVFoundation -framework CoreMedia \
+           -framework IOKit -framework GameController -framework CoreHaptics -framework OpenGL -framework OpenCL -framework ApplicationServices -framework ImageIO -framework CFNetwork -framework SystemConfiguration -framework CoreText -framework AudioToolbox -framework CoreAudio -framework OpenAL -framework CoreVideo -framework UniformTypeIdentifiers -framework Carbon -framework Security -framework QuartzCore -framework CoreMIDI -framework AudioUnit -Wl,-pagezero_size,0x1000 -Wl,-no_pie -Wl,-image_base,0x200000000 \
+           -Wl,-segaddr,__RESERVE,0x1000 -Wl,-segprot,__RESERVE,rwx,---
+ SRC = src/main.c src/lowmem.c src/cpu.c src/thunks.c src/libc.c src/malloc_zones.c src/format.c src/aio_bridge.c src/media_bridge.c \
+diff --git a/guest/Makefile b/guest/Makefile
+index ac558d4..690dd34 100644
+--- a/guest/Makefile
++++ b/guest/Makefile
+@@ -10,7 +10,7 @@ all: selftest.dylib libmac32rt.dylib libmac32cxx.dylib libmac32cxx2.dylib libmac
+ selftest.dylib: selftest.c libSystem.tbd
+ 	$(LINK) $^ -o $@
+ 
+-libmac32rt.dylib: rt.c rtstring.c objcexc.c setjmp.s tlv.s libSystem.tbd
++libmac32rt.dylib: rt.c rtstring.c string-return.s objcexc.c setjmp.s tlv.s libSystem.tbd
+ 	$(LINK) -install_name /usr/lib/libmac32rt.dylib $^ -o $@
+ 
+ # LLVM libc++ for programs linked against /usr/lib/libc++.1.dylib
+diff --git a/guest/rtstring.c b/guest/rtstring.c
+index f7d6f09..6174b9c 100644
+--- a/guest/rtstring.c
++++ b/guest/rtstring.c
+@@ -268,6 +268,8 @@ void *_ZNSs14_M_replace_auxEmmmc(void *s, size_t pos, size_t n1, size_t n2, char
+ }
+ void *_ZNSs7replaceEmmmc(void *s, size_t pos, size_t n1, size_t n2, char c) { return _ZNSs14_M_replace_auxEmmmc(s, pos, n1, n2, c); }
+ void *_ZNSs6insertEmPKcm(void *s, size_t pos, const char *p, size_t n) { return replace(s, pos, 0, p, n, S1); }
++void *_ZNSs6insertEmPKc(void *s, size_t pos, const char *p) { return replace(s, pos, 0, p, strlen(p), S1); }
++void *_ZNSs6insertEmRKSs(void *s, size_t pos, const void *o) { return replace(s, pos, 0, D(o), R(o)->len, S1); }
+ void *_ZNSs5eraseEmm(void *s, size_t pos, size_t n)
+ {
+ 	size_t sz = R(s)->len;
+@@ -371,8 +373,8 @@ size_t _ZNKSs4copyEPcmm(const void *s, char *out, size_t n, size_t pos)
+ 	memcpy(out, D(s) + pos, n);
+ 	return n;
+ }
+-// substr returns by value: hidden result pointer first
+-void *_ZNKSs6substrEmm(void *ret, const void *s, size_t pos, size_t n) { _ZNSsC1ERKSsmm(ret, s, pos, n); return ret; }
++// These implementations are called by the i386 result-pointer wrappers.
++void *mac32_string_substr(void *ret, const void *s, size_t pos, size_t n) { _ZNSsC1ERKSsmm(ret, s, pos, n); return ret; }
+ size_t _ZNKSs4sizeEv(const void *s) { return R(s)->len; }
+ size_t _ZNKSs6lengthEv(const void *s) { return R(s)->len; }
+ int _ZNKSs5emptyEv(const void *s) { return R(s)->len == 0; }
+@@ -505,7 +507,7 @@ int WK(7compareERKS2_)(const void *s, const void *o)
+ 	size_t a = R(s)->len, b = R(o)->len;
+ 	return cmp_len(cmp(D(s), D(o), a < b ? a : b, W), a, b);
+ }
+-void *WK(6substrEmm)(void *ret, const void *s, size_t pos, size_t n)
++void *mac32_wstring_substr(void *ret, const void *s, size_t pos, size_t n)
+ {
+ 	size_t len = R(s)->len;
+ 	if (pos > len) mac32_guest_fatal("std::out_of_range", "wstring::substr");
+diff --git a/guest/string-return.s b/guest/string-return.s
+new file mode 100644
+index 0000000..ccf781b
+--- /dev/null
++++ b/guest/string-return.s
+@@ -0,0 +1,20 @@
++# These C++ methods return a string into the caller's result slot. Darwin i386
++# makes the callee pop that one argument. The implementation uses ordinary C.
++.text
++.macro STRING_RETURN
++.globl $0
++.p2align 4
++$0:
++    pushl %ebp
++    movl %esp, %ebp
++    andl $-16, %esp
++    pushl 20(%ebp)
++    pushl 16(%ebp)
++    pushl 12(%ebp)
++    pushl 8(%ebp)
++    calll $1
++    leave
++    retl $ 4   # a space keeps the immediate distinct from macro arguments
++.endmacro
++STRING_RETURN __ZNKSs6substrEmm, _mac32_string_substr
++STRING_RETURN __ZNKSbIwSt11char_traitsIwESaIwEE6substrEmm, _mac32_wstring_substr
+diff --git a/patches/cmr_mono_gc.c b/patches/cmr_mono_gc.c
+new file mode 100644
+index 0000000..d24aeaa
+--- /dev/null
++++ b/patches/cmr_mono_gc.c
+@@ -0,0 +1,50 @@
++#include "../src/patches.h"
++#include <mach/mach.h>
++#include <stdlib.h>
++#include <string.h>
++
++kern_return_t cpu_guest_thread_suspend(mach_port_t port);
++
++static void suspend_for_collection(uint32_t *args, struct hres *result)
++{
++	mach_port_t thread = args[0];
++	kern_return_t status = cpu_guest_thread_suspend(thread);
++	if (status != KERN_SUCCESS) {
++		mach_port_type_t type;
++		// This Mono's stack walk already skips threads when thread_get_state
++		// fails, but its stop-world routine aborts when a thread has exited.
++		// Allow that routine to reach the stack walk only for a dead port.
++		if (mach_port_type(mach_task_self(), thread, &type) == KERN_SUCCESS &&
++		    (type & MACH_PORT_TYPE_DEAD_NAME))
++			status = KERN_SUCCESS;
++	}
++	result->rax = (uint32_t)status;
++}
++
++static struct hfn suspend_bridge = R("_mac32_cmr_mono_suspend", suspend_for_collection);
++
++static int apply(struct image *image)
++{
++	g32 stop_world = macho_local_sym(image, "_GC_stop_world");
++	const char *track = getenv("MAC32_GUEST_THREAD_STATE");
++	if (!stop_world || !track || strcmp(track, "1")) return 0;
++
++	static const uint8_t expected[] = {
++		0x8b, 0x44, 0x24, 0x0c, 0x8b, 0x40, 0x08, 0x89, 0x04, 0x24,
++		0xe8, 0xd4, 0x0a, 0x00, 0x00, 0x89, 0x44, 0x24, 0x20,
++	};
++	uint8_t *site = G2H(stop_world + 0x9b);
++	if (memcmp(site, expected, sizeof expected)) return 0;
++
++	g32 next = stop_world + 0xaa;
++	int32_t delta = (int32_t)(hfn_stub(&suspend_bridge) - next);
++	memcpy(site + 11, &delta, sizeof delta);
++	return 1;
++}
++
++const struct guest_patch patch_cmr_mono_gc = {
++	.library = "libmono.0.dylib",
++	.game = "Colin McRae Rally Unity 4.3.4f1",
++	.what = "allow the Mono collector to skip exited threads",
++	.apply = apply,
++};
+diff --git a/patches/grid2_version.c b/patches/grid2_version.c
+new file mode 100644
+index 0000000..d3437ac
+--- /dev/null
++++ b/patches/grid2_version.c
+@@ -0,0 +1,78 @@
++#include "../src/patches.h"
++#include <CoreServices/CoreServices.h>
++#include <stdlib.h>
++#include <string.h>
++
++extern struct image *macho_dlopen(const char *path);
++extern int macho_section(struct image *image, const char *segment, const char *section,
++			 g32 *address, uint32_t *size);
++
++static const uint32_t version_offset = 0x7a3701 - 0xbf70;
++static const uint32_t alert_offset = 0x7ea950 - 0xbf70;
++static const uint32_t standard_alert_offset = 0x73a6c0 - 0xbf70;
++static const uint32_t startup_dialog_offset = 0x7142c0 - 0xbf70;
++
++static const uint8_t original_version[] = {
++	0x89, 0xf9, 0x83, 0xe1, 0x10, 0xc1, 0xe1, 0x08, 0xba, 0x00, 0x10, 0x00,
++	0x00, 0x83, 0xff, 0x0a, 0x0f, 0x45, 0xd1, 0x09, 0xd6, 0x09, 0xc6,
++	0x89, 0x35, 0x40, 0x89, 0xa9, 0x01,
++};
++static const uint8_t original_alert[] = {
++	0x55, 0x89, 0xe5, 0x53, 0x57, 0x56, 0x81, 0xec, 0xac, 0x00, 0x00, 0x00,
++};
++static const uint8_t standard_alert[] = {
++	0x55, 0x89, 0xe5, 0x53, 0x57, 0x56, 0x81, 0xec, 0x7c, 0x03, 0x00, 0x00,
++};
++static const uint8_t original_startup_dialog[] = {
++	0x55, 0x89, 0xe5, 0x53, 0x57, 0x56, 0x83, 0xec, 0x0c, 0x8b, 0x7d, 0x08,
++};
++
++static int matches(g32 text, uint32_t size, uint32_t offset, const uint8_t *bytes, size_t length)
++{
++	return offset <= size && length <= size - offset && !memcmp(G2H(text + offset), bytes, length);
++}
++
++static int apply(struct image *image)
++{
++	g32 text;
++	uint32_t size;
++	if (image != macho_dlopen(NULL) || !macho_section(image, "__TEXT", "__text", &text, &size))
++		return 0;
++	if (!matches(text, size, version_offset, original_version, sizeof original_version))
++		return 0;
++
++	const char *option = getenv("MAC32_GRID2_COMPAT_STARTUP");
++	const int compatible_startup = option && !strcmp(option, "1");
++	if (compatible_startup &&
++	    (!matches(text, size, alert_offset, original_alert, sizeof original_alert) ||
++	     !matches(text, size, standard_alert_offset, standard_alert, sizeof standard_alert) ||
++	     !matches(text, size, startup_dialog_offset, original_startup_dialog, sizeof original_startup_dialog)))
++		return 0;
++
++	// The pre-Big Sur packing leaves the major field zero on macOS 11–15.
++	// Put 10.15.0 in the legacy cache and retain the original cache store.
++	SInt32 major;
++	if (Gestalt(gestaltSystemVersionMajor, &major) != noErr || major <= 10) return 0;
++	static const uint8_t clamp[] = {0xbe, 0xf0, 0x10, 0x00, 0x00, 0xeb, 23 - 7};
++	memcpy(G2H(text + version_offset), clamp, sizeof clamp);
++
++	if (compatible_startup) {
++		// Feral's standard dialog preserves the alert text and buttons.
++		uint8_t *entry = G2H(text + alert_offset);
++		int32_t delta = (int32_t)standard_alert_offset - (int32_t)alert_offset - 5;
++		entry[0] = 0xe9;
++		memcpy(entry + 1, &delta, sizeof delta);
++
++		// Select the game's existing direct-start path past the options window.
++		static const uint8_t direct_start[] = {0xb8, 1, 0, 0, 0, 0xc3};
++		memcpy(G2H(text + startup_dialog_offset), direct_start, sizeof direct_start);
++	}
++	return 1;
++}
++
++const struct guest_patch patch_grid2_version = {
++	.library = "Grid 2",
++	.game = "GRID 2 Steam 1.0 (60249.16319)",
++	.what = "adapt the packed macOS version and legacy startup dialogs",
++	.apply = apply,
++};
+diff --git a/src/apple.m b/src/apple.m
+index 9b38894..50198ae 100644
+--- a/src/apple.m
++++ b/src/apple.m
+@@ -963,6 +963,7 @@ static struct hfn apple[] = {
+ 	G("_CGLSetCurrentContext", w_CGLSetCurrentContext, "i:o"),
+ 	G("_CGLGetCurrentContext", CGLGetCurrentContext, "o:"),
+ 	G("_CGLEnable", CGLEnable, "i:ou"),
++	G("_CGLIsEnabled", CGLIsEnabled, "i:oup"), G("_CGLSetOption", CGLSetOption, "i:ui"),
+ 	G("_CGLDisable", CGLDisable, "i:ou"),
+ 	G("_CGLSetParameter", CGLSetParameter, "i:oup"),
+ 	G("_CGLGetParameter", CGLGetParameter, "i:oup"),
+diff --git a/src/apple2.m b/src/apple2.m
+index 9d770d8..e7e2fe3 100644
+--- a/src/apple2.m
++++ b/src/apple2.m
+@@ -2,6 +2,7 @@
+ // what SDL2 (GoldSrc's window and input layer) and the GoldSrc engine call.
+ #import <AppKit/AppKit.h>
+ #import <Carbon/Carbon.h>
++#import <CoreServices/CoreServices.h>
+ #import <CoreVideo/CoreVideo.h>
+ #import <IOKit/IOKitLib.h>
+ #import <IOKit/hid/IOHIDManager.h>
+@@ -511,6 +512,10 @@ static void t_nsvErr(uint32_t *args, struct hres *r) { (void)args; RET(-35); }
+ static void t_palette_new(uint32_t *args, struct hres *r) { (void)args; RET(hobj_wrap((void *)kCFNull)); }
+ 
+ static struct hfn apple2_fns[] = {
++	G("_CSIdentityGetUUID", CSIdentityGetUUID, "o:o"),
++	G("_CSIdentityQueryCopyResults", CSIdentityQueryCopyResults, "o:o"),
++	G("_CSIdentityQueryCreateForCurrentUser", CSIdentityQueryCreateForCurrentUser, "o:o"),
++	G("_CSIdentityQueryExecute", CSIdentityQueryExecute, "b:ouO"),
+ 	G("_CFArrayExchangeValuesAtIndices", CFArrayExchangeValuesAtIndices, "v:oii"),
+ 	R("_CFDictionaryGetValueIfPresent", t_CFDictionaryGetValueIfPresent),
+ 	R("_CFPropertyListCreateFromXMLData", t_CFPropertyListCreateFromXMLData),
+@@ -618,6 +623,9 @@ static struct hfn apple2_fns[] = {
+ 
+ 	D("_kUTTypeFileURL", 4, init_utfileurl), R("_LSOpenCFURLRef", t_LSOpenCFURLRef), R("_LSCopyDisplayNameForURL", t_LSCopyDisplayNameForURL), R("_NSMouseInRect", t_NSMouseInRect), R("_NSRectFill", t_NSRectFill),
+ 	G("_NSSearchPathForDirectoriesInDomains", w_NSSearchPathForDirectoriesInDomains, "o:uui"),
++	G("_NSHomeDirectory", NSHomeDirectory, "o:"),
++	G("_NSTemporaryDirectory", NSTemporaryDirectory, "o:"),
++	G("_NSStringFromRect", NSStringFromRect, "o:R"),
+ 
+ 	R("_Microseconds", t_Microseconds), R("_NSUnLinkModule", t_one), R("_WaitNextEvent", t_zero),
+ 	G("_GetTextEncodingFromScriptInfo", w_GetTextEncodingFromScriptInfo, "i:iiip"),
+diff --git a/src/audio.c b/src/audio.c
+index d4921a8..7e62e5a 100644
+--- a/src/audio.c
++++ b/src/audio.c
+@@ -112,6 +112,21 @@ static void t_AudioQueuePrime(uint32_t *args, struct hres *r)
+ 	RET(s);
+ }
+ 
++static void t_AudioQueueOfflineRender(uint32_t *args, struct hres *r)
++{
++	g32 guest = A(2);
++	if (!guest || !A(1)) { RET(kAudio_ParamError); return; }
++	AudioQueueBufferRef native = host_buf(guest);
++	OSStatus status = AudioQueueOfflineRender(hobj_unwrap(A(0)), G2H(A(1)), native, A(3));
++	if (!status) {
++		uint32_t size = native->mAudioDataByteSize;
++		if (size > W(guest, B_CAP)) { RET(kAudio_ParamError); return; }
++		memcpy(G2H(W(guest, B_DATA)), native->mAudioData, size);
++		W(guest, B_SIZE) = size;
++	}
++	RET(status);
++}
++
+ // property listeners: one trampoline record per (proc, userData)
+ struct listener { g32 proc, user, gaq; AudioQueuePropertyID id; struct listener *next; };
+ static struct listener *listeners;
+@@ -188,6 +203,30 @@ static void t_AudioHardwareGetProperty(uint32_t *args, struct hres *r)
+ 	if (!f) f = sym("AudioHardwareGetProperty");
+ 	RET(f ? f(A(0), G2H(A(1)), G2H(A(2))) : kAudioHardwareUnspecifiedError);
+ }
++struct legacy_hardware_listener { g32 proc, context; };
++
++static OSStatus legacy_hardware_changed(AudioHardwarePropertyID property, void *context)
++{
++	const struct legacy_hardware_listener *listener = context;
++	return (OSStatus)gcall(listener->proc, 2, property, listener->context);
++}
++
++static void t_AudioHardwareAddPropertyListener(uint32_t *args, struct hres *r)
++{
++	if (!A(1)) { RET(kAudio_ParamError); return; }
++	struct legacy_hardware_listener *listener = malloc(sizeof *listener);
++	if (!listener) { RET(kAudio_MemFullError); return; }
++	*listener = (struct legacy_hardware_listener){A(1), A(2)};
++	OSStatus status = AudioHardwareAddPropertyListener(A(0), legacy_hardware_changed, listener);
++	if (status) free(listener);
++	RET(status);
++}
++
++static void t_AudioHardwareGetPropertyInfo(uint32_t *args, struct hres *r)
++{
++	RET(AudioHardwareGetPropertyInfo(A(0), A(1) ? G2H(A(1)) : NULL, A(2) ? G2H(A(2)) : NULL));
++}
++
+ static void t_AudioDeviceGetProperty(uint32_t *args, struct hres *r)
+ {
+ 	// device, channel, isInput, propID, *size, data
+@@ -213,6 +252,22 @@ static void t_AudioObjectGetPropertyData(uint32_t *args, struct hres *r)
+ 	// object, address (3 x u32), qualifierSize, qualifier, *size, data
+ 	RET(AudioObjectGetPropertyData(A(0), G2H(A(1)), A(2), A(3) ? G2H(A(3)) : NULL, G2H(A(4)), G2H(A(5))));
+ }
++static void t_AudioObjectSetPropertyData(uint32_t *args, struct hres *r)
++{
++	const AudioObjectPropertyAddress *address = G2H(A(1));
++	if (!address) { RET(kAudioHardwareIllegalOperationError); return; }
++	const void *qualifier = A(3) ? G2H(A(3)) : NULL;
++	const void *data = A(5) ? G2H(A(5)) : NULL;
++	if (A(0) == kAudioObjectSystemObject && address->mSelector == kAudioHardwarePropertyRunLoop) {
++		if (A(4) != sizeof(g32) || !data) { RET(kAudioHardwareBadPropertySizeError); return; }
++		g32 guest_loop;
++		memcpy(&guest_loop, data, sizeof guest_loop);
++		CFRunLoopRef run_loop = hobj_unwrap(guest_loop);
++		RET(AudioObjectSetPropertyData(A(0), address, A(2), qualifier, sizeof run_loop, &run_loop));
++		return;
++	}
++	RET(kAudioHardwareUnknownPropertyError);
++}
+ // device-change notifications are not forwarded yet: accept and ignore
+ static void t_ok(uint32_t *args, struct hres *r) { (void)args; RET(0); }
+ 
+@@ -555,6 +610,38 @@ static OSStatus w_AUGraphConnectNodeInput(AUGraph gr, AUNode a, uint32_t ao, AUN
+ {
+ 	return AUGraphConnectNodeInput(gr, a, ao, b, bi);
+ }
++static void t_AUGraphSetNodeInputCallback(uint32_t *args, struct hres *r)
++{
++	AUGraph graph = hobj_unwrap(A(0));
++	AudioUnit unit = NULL;
++	OSStatus status = AUGraphNodeInfo(graph, (AUNode)A(1), NULL, &unit);
++	if (status) { RET(status); return; }
++	if (!A(3)) { RET(kAudio_ParamError); return; }
++
++	const g32 *guest = G2H(A(3));
++	AURenderCallbackStruct callback = {0};
++	struct gunit *record = NULL;
++	g32 old_proc = 0, old_refcon = 0;
++	int old_v1 = 0;
++	if (guest[0]) {
++		record = unit_of(unit, 1);
++		old_proc = record->proc;
++		old_refcon = record->refcon;
++		old_v1 = record->v1;
++		record->proc = guest[0];
++		record->refcon = guest[1];
++		record->v1 = 0;
++		callback = (AURenderCallbackStruct){unit_render, record};
++	}
++	status = AUGraphSetNodeInputCallback(graph, (AUNode)A(1), A(2), &callback);
++	if (status && record) {
++		record->proc = old_proc;
++		record->refcon = old_refcon;
++		record->v1 = old_v1;
++	}
++	RET(status);
++}
++
+ static OSStatus w_AUGraphOpen(AUGraph gr) { return AUGraphOpen(gr); }
+ static OSStatus w_AUGraphInitialize(AUGraph gr) { return AUGraphInitialize(gr); }
+ static OSStatus w_AUGraphUninitialize(AUGraph gr) { return AUGraphUninitialize(gr); }
+@@ -748,6 +835,7 @@ static struct hfn au[] = {
+ 	R("_NewAUGraph", t_NewAUGraph), G("_AUGraphNewNode", w_AUGraphNewNode, "i:opupp"),
+ 	G("_AUGraphAddNode", w_AUGraphAddNode, "i:opp"),
+ 	R("_AUGraphGetNodeInfo", t_AUGraphGetNodeInfo), R("_AUGraphNodeInfo", t_AUGraphNodeInfo),
++	R("_AUGraphSetNodeInputCallback", t_AUGraphSetNodeInputCallback),
+ 	G("_AUGraphConnectNodeInput", w_AUGraphConnectNodeInput, "i:oiuiu"),
+ 	G("_AUGraphOpen", w_AUGraphOpen, "i:o"), G("_AUGraphInitialize", w_AUGraphInitialize, "i:o"),
+ 	G("_AUGraphUninitialize", w_AUGraphUninitialize, "i:o"), G("_AUGraphStart", w_AUGraphStart, "i:o"),
+@@ -770,11 +858,16 @@ static struct hfn au[] = {
+ 	G("_AudioQueueSetParameter", w_AudioQueueSetParameter, "i:ouf"),
+ 	G("_AudioQueueGetParameter", w_AudioQueueGetParameter, "i:oup"),
+ 	G("_AudioQueueGetProperty", w_AudioQueueGetProperty, "i:oupp"),
++	G("_AudioQueueSetOfflineRenderFormat", AudioQueueSetOfflineRenderFormat, "i:opp"),
++	R("_AudioQueueOfflineRender", t_AudioQueueOfflineRender),
+ 	G("_AudioQueueSetProperty", w_AudioQueueSetProperty, "i:oupu"),
++	R("_AudioHardwareAddPropertyListener", t_AudioHardwareAddPropertyListener),
++	R("_AudioHardwareGetPropertyInfo", t_AudioHardwareGetPropertyInfo),
+ 	R("_AudioHardwareGetProperty", t_AudioHardwareGetProperty),
+ 	R("_AudioDeviceGetProperty", t_AudioDeviceGetProperty),
+ 	R("_AudioDeviceGetPropertyInfo", t_AudioDeviceGetPropertyInfo),
+ 	R("_AudioDeviceSetProperty", t_AudioDeviceSetProperty),
++	R("_AudioObjectSetPropertyData", t_AudioObjectSetPropertyData),
+ 	R("_AudioObjectGetPropertyData", t_AudioObjectGetPropertyData),
+ 	G("_AudioObjectHasProperty", AudioObjectHasProperty, "b:up"),
+ 	R("_AudioObjectAddPropertyListener", t_ok), R("_AudioObjectRemovePropertyListener", t_ok),
+diff --git a/src/carbon_thunks.c b/src/carbon_thunks.c
+index 69efd8e..1043c86 100644
+--- a/src/carbon_thunks.c
++++ b/src/carbon_thunks.c
+@@ -48,7 +48,6 @@ static struct hfn carbon[] = {
+ 	G("_FSGetForkPosition", FSGetForkPosition, "i:ip"),
+ 	G("_FSGetForkSize", FSGetForkSize, "i:ip"),
+ 	G("_FSIsAliasFile", FSIsAliasFile, "i:ppp"),
+-	G("_FSOpenFork", FSOpenFork, "i:pupip"),
+ 	G("_FSOpenIterator", FSOpenIterator, "i:puO"),
+ 	G("_FSOpenResFile", FSOpenResFile, "i:pi"),
+ 	G("_FSOpenResourceFile", FSOpenResourceFile, "i:pupip"),
+diff --git a/src/carbon_windows.m b/src/carbon_windows.m
+index 60ed016..225745e 100644
+--- a/src/carbon_windows.m
++++ b/src/carbon_windows.m
+@@ -2,8 +2,20 @@
+ #import <AppKit/AppKit.h>
+ #import <Carbon/Carbon.h>
+ #import <objc/runtime.h>
++#import <OpenGL/OpenGL.h>
++#include <dlfcn.h>
+ #include "thunks.h"
+ 
++@interface Mac32CarbonWindow : NSWindow
++@property uint32_t carbonClass;
++@property uint32_t carbonAttributes;
++@end
++
++@implementation Mac32CarbonWindow
++- (BOOL)canBecomeKeyWindow { return YES; }
++- (BOOL)canBecomeMainWindow { return YES; }
++@end
++
+ static NSWindow *cocoa_window(void *handle)
+ {
+ 	id object = (id)handle;
+@@ -42,7 +54,8 @@ static OSStatus w_GetWindowClass(void *handle, uint32_t *result)
+ {
+ 	NSWindow *window = cocoa_window(handle);
+ 	if (!window || !result) return paramErr;
+-	if (window.sheetParent) *result = kSheetWindowClass;
++	if ([window isKindOfClass:[Mac32CarbonWindow class]]) *result = ((Mac32CarbonWindow *)window).carbonClass;
++	else if (window.sheetParent) *result = kSheetWindowClass;
+ 	else if ([window isKindOfClass:[NSPanel class]]) *result = kUtilityWindowClass;
+ 	else if (window.styleMask & NSWindowStyleMaskTitled) *result = kDocumentWindowClass;
+ 	else *result = kPlainWindowClass;
+@@ -53,6 +66,10 @@ static OSStatus w_GetWindowAttributes(void *handle, uint32_t *result)
+ {
+ 	NSWindow *window = cocoa_window(handle);
+ 	if (!window || !result) return paramErr;
++	if ([window isKindOfClass:[Mac32CarbonWindow class]]) {
++		*result = ((Mac32CarbonWindow *)window).carbonAttributes;
++		return noErr;
++	}
+ 	NSWindowStyleMask style = window.styleMask;
+ 	uint32_t attributes = kWindowCompositingAttribute;
+ 	if (style & NSWindowStyleMaskClosable) attributes |= kWindowCloseBoxAttribute;
+@@ -140,6 +157,516 @@ static EventTargetRef w_GetControlEventTarget(id control)
+ 	return [control isKindOfClass:[NSView class]] ? carbon_target(control) : NULL;
+ }
+ 
++static UInt32 carbon_modifiers(NSEventModifierFlags flags)
++{
++	UInt32 modifiers = 0;
++	if (flags & NSEventModifierFlagShift) modifiers |= shiftKey;
++	if (flags & NSEventModifierFlagControl) modifiers |= controlKey;
++	if (flags & NSEventModifierFlagOption) modifiers |= optionKey;
++	if (flags & NSEventModifierFlagCommand) modifiers |= cmdKey;
++	if (flags & NSEventModifierFlagCapsLock) modifiers |= alphaLock;
++	return modifiers;
++}
++
++static NSEvent *forward_carbon_key(NSEvent *source)
++{
++	NSWindow *window = source.window ?: NSApp.keyWindow;
++	if (![window isKindOfClass:[Mac32CarbonWindow class]]) return source;
++	if (source.modifierFlags & NSEventModifierFlagCommand) return source;
++	UInt32 kind = source.type == NSEventTypeKeyUp ? kEventRawKeyUp :
++		      source.isARepeat ? kEventRawKeyRepeat : kEventRawKeyDown;
++	EventRef event = NULL;
++	if (CreateEvent(NULL, kEventClassKeyboard, kind, source.timestamp, kEventAttributeUserEvent, &event) != noErr)
++		return source;
++	UInt32 key = source.keyCode, modifiers = carbon_modifiers(source.modifierFlags);
++	SetEventParameter(event, kEventParamKeyCode, typeUInt32, sizeof key, &key);
++	SetEventParameter(event, kEventParamKeyModifiers, typeUInt32, sizeof modifiers, &modifiers);
++	SetEventParameter(event, kEventParamWindowRef, typeWindowRef, sizeof window, &window);
++	NSString *text = source.characters;
++	NSData *unicode = [text dataUsingEncoding:NSUTF16LittleEndianStringEncoding];
++	if (unicode.length)
++		SetEventParameter(event, kEventParamKeyUnicodes, typeUnicodeText, unicode.length, unicode.bytes);
++	NSData *mac_roman = [text dataUsingEncoding:NSMacOSRomanStringEncoding];
++	if (mac_roman.length)
++		SetEventParameter(event, kEventParamKeyMacCharCodes, typeChar, mac_roman.length, mac_roman.bytes);
++
++	EventTargetRef target = w_GetWindowEventTarget(window);
++	OSStatus result = target ? SendEventToEventTarget(event, target) : eventNotHandledErr;
++	if (result == eventNotHandledErr) result = SendEventToEventTarget(event, GetApplicationEventTarget());
++	ReleaseEvent(event);
++	return result == noErr ? nil : source;
++}
++
++static void install_carbon_key_monitor(void)
++{
++	static dispatch_once_t once;
++	dispatch_once(&once, ^{
++		[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown | NSEventMaskKeyUp
++			handler:^NSEvent *(NSEvent *event) { return forward_carbon_key(event); }];
++	});
++}
++
++struct hi_rect32 {
++	float x, y, width, height;
++};
++
++static NSRect screen_rect(struct hi_rect32 rect)
++{
++	return NSMakeRect(rect.x, NSMaxY(NSScreen.screens.firstObject.frame) - rect.y - rect.height,
++			  rect.width, rect.height);
++}
++
++static uint32_t window_attribute_mask(const int32_t *bits)
++{
++	uint32_t mask = 0;
++	for (size_t i = 0; bits && i < 64 && bits[i]; i++) {
++		if (bits[i] > 0 && bits[i] <= 32) mask |= 1u << (bits[i] - 1);
++	}
++	return mask;
++}
++
++static NSWindowStyleMask window_style(uint32_t window_class, uint32_t attributes)
++{
++	NSWindowStyleMask style = NSWindowStyleMaskBorderless;
++	if (!(attributes & kWindowNoTitleBarAttribute) &&
++	    (window_class == kDocumentWindowClass || window_class == kUtilityWindowClass ||
++	     window_class == kMovableModalWindowClass || window_class == kFloatingWindowClass))
++		style |= NSWindowStyleMaskTitled;
++	if (attributes & kWindowCloseBoxAttribute) style |= NSWindowStyleMaskClosable;
++	if (attributes & kWindowCollapseBoxAttribute) style |= NSWindowStyleMaskMiniaturizable;
++	if (attributes & kWindowResizableAttribute) style |= NSWindowStyleMaskResizable;
++	return style;
++}
++
++static OSStatus w_HIWindowCreate(uint32_t window_class, const int32_t *attributes,
++	const void *definition, uint32_t space, const struct hi_rect32 *bounds, void **out_window)
++{
++	if (!bounds || !out_window) return paramErr;
++	if (bounds->width < 0 || bounds->height < 0) return paramErr;
++	if (definition || space != kHICoordSpace72DPIGlobal) return unimpErr;
++	uint32_t mask = window_attribute_mask(attributes);
++	Mac32CarbonWindow *window = [[Mac32CarbonWindow alloc] initWithContentRect:screen_rect(*bounds)
++		styleMask:window_style(window_class, mask) backing:NSBackingStoreBuffered defer:NO];
++	if (!window) return memFullErr;
++	window.carbonClass = window_class;
++	window.carbonAttributes = mask;
++	window.releasedWhenClosed = NO;
++	const char *bridge = getenv("MAC32_GRID2_COMPAT_STARTUP");
++	if (bridge && !strcmp(bridge, "1")) install_carbon_key_monitor();
++	*out_window = window;
++	return noErr;
++}
++
++static OSStatus w_HIWindowGetBounds(void *handle, uint32_t region, uint32_t space,
++	struct hi_rect32 *bounds)
++{
++	NSWindow *window = cocoa_window(handle);
++	if (!window || !bounds) return paramErr;
++	if (space != kHICoordSpace72DPIGlobal && space != kHICoordSpaceWindow) return unimpErr;
++	NSRect frame = window.frame;
++	NSRect rect = region == kWindowStructureRgn ? frame : [window contentRectForFrameRect:frame];
++	if (space == kHICoordSpaceWindow) {
++		NSRect content = [window contentRectForFrameRect:frame];
++		*bounds = (struct hi_rect32){NSMinX(rect) - NSMinX(content), NSMaxY(content) - NSMaxY(rect),
++					    NSWidth(rect), NSHeight(rect)};
++	} else {
++		*bounds = (struct hi_rect32){NSMinX(rect), NSMaxY(NSScreen.screens.firstObject.frame) - NSMaxY(rect),
++					    NSWidth(rect), NSHeight(rect)};
++	}
++	return noErr;
++}
++
++static OSStatus w_GetWindowBounds(void *handle, uint32_t region, Rect *out_bounds)
++{
++	if (!out_bounds) return paramErr;
++	struct hi_rect32 bounds;
++	OSStatus status = w_HIWindowGetBounds(handle, region, kHICoordSpace72DPIGlobal, &bounds);
++	if (status == noErr)
++		*out_bounds = (Rect){bounds.y, bounds.x, bounds.y + bounds.height, bounds.x + bounds.width};
++	return status;
++}
++
++static OSStatus w_HIWindowSetBounds(void *handle, uint32_t region, uint32_t space,
++	const struct hi_rect32 *bounds)
++{
++	NSWindow *window = cocoa_window(handle);
++	if (!window || !bounds || bounds->width <= 0 || bounds->height <= 0) return paramErr;
++	if (space != kHICoordSpace72DPIGlobal) return unimpErr;
++	NSRect rect = screen_rect(*bounds);
++	if (region != kWindowStructureRgn) rect = [window frameRectForContentRect:rect];
++	[window setFrame:rect display:YES];
++	return noErr;
++}
++
++static OSStatus w_SetWindowTitleWithCFString(void *handle, CFStringRef title)
++{
++	NSWindow *window = cocoa_window(handle);
++	if (!window || !title) return paramErr;
++	window.title = (__bridge NSString *)title;
++	return noErr;
++}
++
++static void w_SelectWindow(void *handle) { [cocoa_window(handle) makeKeyAndOrderFront:nil]; }
++static Boolean w_IsWindowVisible(void *handle) { return cocoa_window(handle).visible; }
++static Boolean w_IsWindowActive(void *handle) { return cocoa_window(handle).keyWindow; }
++
++static void w_SendBehind(void *handle, void *behind)
++{
++	NSWindow *window = cocoa_window(handle);
++	NSWindow *reference = cocoa_window(behind);
++	[window orderWindow:NSWindowBelow relativeTo:reference ? reference.windowNumber : 0];
++}
++
++static void w_DisposeWindow(void *handle)
++{
++	NSWindow *window = cocoa_window(handle);
++	[window close];
++	if ([window isKindOfClass:[Mac32CarbonWindow class]]) [window release];
++}
++
++static OSStatus w_HIWindowChangeClass(void *handle, uint32_t window_class)
++{
++	Mac32CarbonWindow *window = (Mac32CarbonWindow *)cocoa_window(handle);
++	if (![window isKindOfClass:[Mac32CarbonWindow class]]) return paramErr;
++	window.carbonClass = window_class;
++	window.styleMask = window_style(window_class, window.carbonAttributes);
++	return noErr;
++}
++
++static OSStatus w_ChangeWindowAttributes(void *handle, uint32_t set, uint32_t clear)
++{
++	Mac32CarbonWindow *window = (Mac32CarbonWindow *)cocoa_window(handle);
++	if (![window isKindOfClass:[Mac32CarbonWindow class]]) return paramErr;
++	window.carbonAttributes = (window.carbonAttributes & ~clear) | set;
++	window.styleMask = window_style(window.carbonClass, window.carbonAttributes);
++	return noErr;
++}
++
++static OSStatus w_HIWindowChangeAttributes(void *handle, const int32_t *set, const int32_t *clear)
++{
++	return w_ChangeWindowAttributes(handle, window_attribute_mask(set), window_attribute_mask(clear));
++}
++
++static Boolean w_HIWindowTestAttribute(void *handle, int32_t bit)
++{
++	uint32_t attributes;
++	return bit > 0 && bit <= 32 && w_GetWindowAttributes(handle, &attributes) == noErr &&
++	       (attributes & (1u << (bit - 1))) != 0;
++}
++
++static OSStatus w_GetWindowStructureWidths(void *handle, Rect *widths)
++{
++	NSWindow *window = cocoa_window(handle);
++	if (!window || !widths) return paramErr;
++	NSRect frame = window.frame;
++	NSRect content = [window contentRectForFrameRect:frame];
++	*widths = (Rect){NSMaxY(frame) - NSMaxY(content), NSMinX(content) - NSMinX(frame),
++			 NSMinY(content) - NSMinY(frame), NSMaxX(frame) - NSMaxX(content)};
++	return noErr;
++}
++
++static OSStatus w_HIWindowFlush(void *handle)
++{
++	NSWindow *window = cocoa_window(handle);
++	if (!window) return paramErr;
++	[window displayIfNeeded];
++	return noErr;
++}
++
++static OSStatus w_SetWindowContentColor(void *handle, const RGBColor *color)
++{
++	NSWindow *window = cocoa_window(handle);
++	if (!window || !color) return paramErr;
++	window.backgroundColor = [NSColor colorWithSRGBRed:color->red / 65535.0
++		green:color->green / 65535.0 blue:color->blue / 65535.0 alpha:1];
++	return noErr;
++}
++
++extern const ControlID kHIViewWindowContentID;
++extern const ControlID kHIViewWindowGrowBoxID;
++static const ControlID close_id = {'mc32', 1};
++static const ControlID collapse_id = {'mc32', 2};
++static const ControlID zoom_id = {'mc32', 3};
++
++static void init_content_id(g32 dst) { memcpy(G2H(dst), &kHIViewWindowContentID, sizeof(ControlID)); }
++static void init_grow_id(g32 dst) { memcpy(G2H(dst), &kHIViewWindowGrowBoxID, sizeof(ControlID)); }
++static void init_close_id(g32 dst) { memcpy(G2H(dst), &close_id, sizeof(ControlID)); }
++static void init_collapse_id(g32 dst) { memcpy(G2H(dst), &collapse_id, sizeof(ControlID)); }
++static void init_zoom_id(g32 dst) { memcpy(G2H(dst), &zoom_id, sizeof(ControlID)); }
++
++static NSView *cocoa_view(id object)
++{
++	return [object isKindOfClass:[NSView class]] ? object : nil;
++}
++
++static BOOL same_control_id(ControlID lhs, ControlID rhs)
++{
++	return lhs.signature == rhs.signature && lhs.id == rhs.id;
++}
++
++static char view_id_key;
++
++static NSView *find_cocoa_view(NSView *start, ControlID id_value)
++{
++	NSValue *id_object = objc_getAssociatedObject(start, &view_id_key);
++	ControlID current;
++	if (id_object) {
++		[id_object getValue:&current size:sizeof current];
++		if (same_control_id(current, id_value)) return start;
++	}
++	for (NSView *child in start.subviews) {
++		NSView *found = find_cocoa_view(child, id_value);
++		if (found) return found;
++	}
++	return nil;
++}
++
++static OSStatus w_HIViewFindByID(id handle, uint32_t signature, int32_t id_number, void **out_view)
++{
++	NSView *start = cocoa_view(handle);
++	if (!start || !out_view) return paramErr;
++	ControlID id_value = {signature, id_number};
++	NSWindow *window = start.window;
++	NSView *found = nil;
++	if (start == window.contentView) {
++		if (same_control_id(id_value, kHIViewWindowContentID)) found = start;
++		else if (same_control_id(id_value, close_id)) found = [window standardWindowButton:NSWindowCloseButton];
++		else if (same_control_id(id_value, collapse_id)) found = [window standardWindowButton:NSWindowMiniaturizeButton];
++		else if (same_control_id(id_value, zoom_id)) found = [window standardWindowButton:NSWindowZoomButton];
++	}
++	if (!found) found = find_cocoa_view(start, id_value);
++	*out_view = found;
++	return found ? noErr : errUnknownControl;
++}
++
++static OSStatus w_HIViewSetID(id handle, uint32_t signature, int32_t id_number)
++{
++	NSView *view = cocoa_view(handle);
++	if (!view) return paramErr;
++	ControlID id_value = {signature, id_number};
++	objc_setAssociatedObject(view, &view_id_key, [NSValue value:&id_value withObjCType:@encode(ControlID)],
++				 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++	return noErr;
++}
++
++static OSStatus w_HIGrowBoxViewSetTransparent(id handle, Boolean transparent)
++{
++	// AppKit resizes from the window border and has no separate grow-box view.
++	return handle ? unimpErr : errUnknownControl;
++}
++
++static OSStatus w_HIViewSetVisible(id handle, Boolean visible)
++{
++	NSView *view = cocoa_view(handle);
++	if (!view) return paramErr;
++	view.hidden = !visible;
++	return noErr;
++}
++
++static NSWindow *w_HIViewGetWindow(id handle) { return cocoa_view(handle).window; }
++static NSView *w_HIViewGetSuperview(id handle) { return cocoa_view(handle).superview; }
++static NSView *w_HIViewGetFirstSubview(id handle) { return cocoa_view(handle).subviews.lastObject; }
++
++static OSStatus w_HIViewGetBounds(id handle, struct hi_rect32 *bounds)
++{
++	NSView *view = cocoa_view(handle);
++	if (!view || !bounds) return paramErr;
++	NSRect rect = view.bounds;
++	*bounds = (struct hi_rect32){NSMinX(rect), NSMinY(rect), NSWidth(rect), NSHeight(rect)};
++	return noErr;
++}
++
++static OSStatus w_DisableScreenUpdates(void) { NSDisableScreenUpdates(); return noErr; }
++static OSStatus w_EnableScreenUpdates(void) { NSEnableScreenUpdates(); return noErr; }
++
++static char cocoa_wrapper_key;
++
++static OSStatus w_HICocoaViewCreate(id handle, uint32_t options, void **out_view)
++{
++	if (options || !out_view || (handle && !cocoa_view(handle))) return paramErr;
++	NSView *view = handle ? [handle retain] : [[NSView alloc] initWithFrame:NSZeroRect];
++	objc_setAssociatedObject(view, &cocoa_wrapper_key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++	*out_view = view;
++	return noErr;
++}
++
++static NSView *w_HICocoaViewGetView(id handle)
++{
++	return objc_getAssociatedObject(handle, &cocoa_wrapper_key) ? cocoa_view(handle) : nil;
++}
++
++static OSStatus w_HIViewAddSubview(id parent_handle, id child_handle)
++{
++	NSView *parent = cocoa_view(parent_handle);
++	NSView *child = cocoa_view(child_handle);
++	if (!parent || !child || [parent isDescendantOf:child]) return paramErr;
++	[parent addSubview:child];
++	return noErr;
++}
++
++static OSStatus w_HIViewRemoveFromSuperview(id handle)
++{
++	NSView *view = cocoa_view(handle);
++	if (!view) return paramErr;
++	[view removeFromSuperview];
++	return noErr;
++}
++
++static CGFloat view_frame_y(NSView *view, CGFloat y, CGFloat height)
++{
++	NSView *parent = view.superview;
++	return !parent || parent.flipped ? y : NSMaxY(parent.bounds) - y - height;
++}
++
++static OSStatus w_HIViewGetFrame(id handle, struct hi_rect32 *out_frame)
++{
++	NSView *view = cocoa_view(handle);
++	if (!view || !out_frame) return paramErr;
++	NSRect frame = view.frame;
++	*out_frame = (struct hi_rect32){NSMinX(frame), view_frame_y(view, NSMinY(frame), NSHeight(frame)),
++					NSWidth(frame), NSHeight(frame)};
++	return noErr;
++}
++
++static OSStatus w_HIViewSetFrame(id handle, const struct hi_rect32 *frame)
++{
++	NSView *view = cocoa_view(handle);
++	if (!view || !frame || frame->width < 0 || frame->height < 0) return paramErr;
++	view.frame = NSMakeRect(frame->x, view_frame_y(view, frame->y, frame->height),
++			       frame->width, frame->height);
++	return noErr;
++}
++
++static OSStatus w_HIViewSetNeedsDisplay(id handle, Boolean display)
++{
++	NSView *view = cocoa_view(handle);
++	if (!view) return paramErr;
++	view.needsDisplay = display;
++	return noErr;
++}
++
++static void invalidate_view_tree(NSView *view, NSRect rect)
++{
++	if (!NSIntersectsRect(view.bounds, rect)) return;
++	[view setNeedsDisplayInRect:rect];
++	for (NSView *child in view.subviews)
++		invalidate_view_tree(child, [child convertRect:rect fromView:view]);
++}
++
++static OSStatus w_HIViewSetSubviewsNeedDisplayInShape(id handle, HIShapeRef area, Boolean display)
++{
++	NSView *view = cocoa_view(handle);
++	if (!view) return paramErr;
++	if (!display) return unimpErr;
++	NSRect rect = view.bounds;
++	if (area) {
++		HIShapeGetBounds(area, &rect);
++		if (!view.flipped) rect.origin.y = NSMaxY(view.bounds) - NSMaxY(rect);
++	}
++	invalidate_view_tree(view, rect);
++	return noErr;
++}
++
++struct __attribute__((packed, aligned(2))) hi_layout_axis32 {
++	g32 reference;
++	uint16_t kind;
++	float amount;
++};
++struct hi_layout32 {
++	uint32_t version;
++	struct hi_layout_axis32 top, left, bottom, right, scale_x, scale_y, position_x, position_y;
++};
++
++_Static_assert(sizeof(struct hi_layout32) == 84, "i386 HILayoutInfo layout");
++static char layout_key;
++
++static OSStatus w_HIViewGetLayoutInfo(id handle, struct hi_layout32 *layout)
++{
++	NSView *view = cocoa_view(handle);
++	if (!view || !layout || layout->version != 0) return paramErr;
++	NSData *saved = objc_getAssociatedObject(view, &layout_key);
++	if (saved) [saved getBytes:layout length:sizeof *layout];
++	else memset(layout, 0, sizeof *layout);
++	return noErr;
++}
++
++static OSStatus w_HIViewSetLayoutInfo(id handle, const struct hi_layout32 *layout)
++{
++	NSView *view = cocoa_view(handle);
++	if (!view || !layout || layout->version != 0) return paramErr;
++	if (layout->top.reference || layout->left.reference || layout->bottom.reference || layout->right.reference ||
++	    layout->scale_x.amount || layout->scale_y.amount || layout->position_x.kind || layout->position_y.kind)
++		return unimpErr;
++	NSAutoresizingMaskOptions mask = 0;
++	if (layout->left.kind == 1 && layout->right.kind == 2) mask |= NSViewWidthSizable;
++	else if (layout->left.kind == 2 && layout->right.kind == 2) mask |= NSViewMinXMargin;
++	else mask |= NSViewMaxXMargin;
++
++	if (layout->top.kind == 1 && layout->bottom.kind == 2) mask |= NSViewHeightSizable;
++	else if (layout->top.kind == 2 && layout->bottom.kind == 2) mask |= NSViewMaxYMargin;
++	else mask |= NSViewMinYMargin;
++	view.autoresizingMask = mask;
++	objc_setAssociatedObject(view, &layout_key, [NSData dataWithBytes:layout length:sizeof *layout],
++				 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++	return noErr;
++}
++
++struct hi_size32 { float width, height; };
++
++static OSStatus w_SetWindowResizeLimits(void *handle, const struct hi_size32 *minimum,
++	const struct hi_size32 *maximum)
++{
++	NSWindow *window = cocoa_window(handle);
++	if (!window) return paramErr;
++	if (minimum) window.contentMinSize = NSMakeSize(minimum->width, minimum->height);
++	if (maximum) window.contentMaxSize = NSMakeSize(maximum->width, maximum->height);
++	return noErr;
++}
++
++static OSStatus w_GetWindowResizeLimits(void *handle, struct hi_size32 *minimum,
++	struct hi_size32 *maximum)
++{
++	NSWindow *window = cocoa_window(handle);
++	if (!window) return paramErr;
++	if (minimum) *minimum = (struct hi_size32){window.contentMinSize.width, window.contentMinSize.height};
++	if (maximum) *maximum = (struct hi_size32){window.contentMaxSize.width, window.contentMaxSize.height};
++	return noErr;
++}
++
++static OSStatus w_HIWindowGetGreatestAreaDisplay(void *handle, uint32_t region, uint32_t space,
++	CGDirectDisplayID *display, struct hi_rect32 *bounds)
++{
++	NSWindow *window = cocoa_window(handle);
++	if (!window) return paramErr;
++	if (space != kHICoordSpace72DPIGlobal) return unimpErr;
++	NSScreen *screen = window.screen ?: NSScreen.screens.firstObject;
++	if (!screen) return paramErr;
++	if (display) *display = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
++	NSRect rect = screen.frame;
++	if (bounds) *bounds = (struct hi_rect32){NSMinX(rect),
++		NSMaxY(NSScreen.screens.firstObject.frame) - NSMaxY(rect), NSWidth(rect), NSHeight(rect)};
++	return noErr;
++}
++
++static OSStatus w_HIWindowChangeAvailability(void *handle, uint32_t set, uint32_t clear)
++{
++	NSWindow *window = cocoa_window(handle);
++	if (!window) return paramErr;
++	static const struct { uint32_t carbon; NSWindowCollectionBehavior cocoa; } modes[] = {
++		{1u << 0, NSWindowCollectionBehaviorTransient},
++		{1u << 1, NSWindowCollectionBehaviorStationary},
++		{1u << 8, NSWindowCollectionBehaviorCanJoinAllSpaces},
++		{1u << 9, NSWindowCollectionBehaviorMoveToActiveSpace},
++	};
++	NSWindowCollectionBehavior behavior = window.collectionBehavior;
++	for (size_t i = 0; i < sizeof modes / sizeof modes[0]; i++) {
++		if (clear & modes[i].carbon) behavior &= ~modes[i].cocoa;
++		if (set & modes[i].carbon) behavior |= modes[i].cocoa;
++	}
++	window.collectionBehavior = behavior;
++	return noErr;
++}
++
+ static NSMutableDictionary *properties(id owner)
+ {
+ 	static char key;
+@@ -198,6 +725,15 @@ static OSStatus w_RemoveControlProperty(id control, uint32_t creator, uint32_t t
+ 	return noErr;
+ }
+ 
++static OSStatus w_SetWindowProperty(void *handle, uint32_t creator, uint32_t tag,
++	uint32_t size, const void *data)
++{
++	NSWindow *window = cocoa_window(handle);
++	if (!window || (size && !data)) return paramErr;
++	properties(window)[property_id(creator, tag)] = [NSData dataWithBytes:data length:size];
++	return noErr;
++}
++
+ static OSStatus w_GetWindowProperty(void *handle, uint32_t creator, uint32_t tag,
+ 	uint32_t capacity, uint32_t *size, void *data)
+ {
+@@ -214,7 +750,63 @@ static OSStatus w_RemoveWindowProperty(void *handle, uint32_t creator, uint32_t
+ 	return noErr;
+ }
+ 
++static void t_NewCWindow(uint32_t *, struct hres *);
++static NSView *w_GetWindowPort(void *);
++static NSWindow *w_GetWindowFromPort(void *);
++
+ static struct hfn carbon_windows_fns[] = {
++	G("_HIWindowCreate", w_HIWindowCreate, "i:uppupO"),
++	G("_GetWindowBounds", w_GetWindowBounds, "i:oup"),
++	G("_HIWindowGetBounds", w_HIWindowGetBounds, "i:ouup"),
++	G("_HIWindowSetBounds", w_HIWindowSetBounds, "i:ouup"),
++	G("_SetWindowTitleWithCFString", w_SetWindowTitleWithCFString, "i:oo"),
++	G("_SelectWindow", w_SelectWindow, "v:o"),
++	G("_IsWindowVisible", w_IsWindowVisible, "b:o"),
++	G("_IsWindowActive", w_IsWindowActive, "b:o"),
++	G("_BringToFront", w_ShowWindow, "v:o"),
++	G("_SendBehind", w_SendBehind, "v:oo"),
++	R("_NewCWindow", t_NewCWindow),
++	G("_GetWindowPort", w_GetWindowPort, "o:o"),
++	G("_GetWindowFromPort", w_GetWindowFromPort, "o:o"),
++	G("_DisposeWindow", w_DisposeWindow, "v:o"),
++	G("_HIWindowChangeClass", w_HIWindowChangeClass, "i:ou"),
++	G("_SetWindowClass", w_HIWindowChangeClass, "i:ou"),
++	G("_ChangeWindowAttributes", w_ChangeWindowAttributes, "i:ouu"),
++	G("_HIWindowChangeAttributes", w_HIWindowChangeAttributes, "i:opp"),
++	G("_HIWindowTestAttribute", w_HIWindowTestAttribute, "b:oi"),
++	G("_GetWindowStructureWidths", w_GetWindowStructureWidths, "i:op"),
++	G("_HIWindowFlush", w_HIWindowFlush, "i:o"),
++	G("_SetWindowContentColor", w_SetWindowContentColor, "i:op"),
++	G("_SetWindowProperty", w_SetWindowProperty, "i:ouuup"),
++	D("_kHIViewWindowContentID", sizeof(ControlID), init_content_id),
++	D("_kHIViewWindowGrowBoxID", sizeof(ControlID), init_grow_id),
++	D("_kHIViewWindowCloseBoxID", sizeof(ControlID), init_close_id),
++	D("_kHIViewWindowCollapseBoxID", sizeof(ControlID), init_collapse_id),
++	D("_kHIViewWindowZoomBoxID", sizeof(ControlID), init_zoom_id),
++	G("_HIViewFindByID", w_HIViewFindByID, "i:ouiO"),
++	G("_HIViewSetID", w_HIViewSetID, "i:oui"),
++	G("_HIGrowBoxViewSetTransparent", w_HIGrowBoxViewSetTransparent, "i:oB"),
++	G("_HIViewSetVisible", w_HIViewSetVisible, "i:oB"),
++	G("_HIViewGetWindow", w_HIViewGetWindow, "o:o"),
++	G("_HIViewGetSuperview", w_HIViewGetSuperview, "o:o"),
++	G("_HIViewGetFirstSubview", w_HIViewGetFirstSubview, "o:o"),
++	G("_HIViewGetBounds", w_HIViewGetBounds, "i:op"),
++	G("_SetWindowResizeLimits", w_SetWindowResizeLimits, "i:opp"),
++	G("_GetWindowResizeLimits", w_GetWindowResizeLimits, "i:opp"),
++	G("_HIWindowGetGreatestAreaDisplay", w_HIWindowGetGreatestAreaDisplay, "i:ouupp"),
++	G("_HIWindowChangeAvailability", w_HIWindowChangeAvailability, "i:ouu"),
++	G("_DisableScreenUpdates", w_DisableScreenUpdates, "i:"),
++	G("_EnableScreenUpdates", w_EnableScreenUpdates, "i:"),
++	G("_HICocoaViewCreate", w_HICocoaViewCreate, "i:ouO"),
++	G("_HICocoaViewGetView", w_HICocoaViewGetView, "o:o"),
++	G("_HIViewAddSubview", w_HIViewAddSubview, "i:oo"),
++	G("_HIViewRemoveFromSuperview", w_HIViewRemoveFromSuperview, "i:o"),
++	G("_HIViewGetFrame", w_HIViewGetFrame, "i:op"),
++	G("_HIViewSetFrame", w_HIViewSetFrame, "i:op"),
++	G("_HIViewSetSubviewsNeedDisplayInShape", w_HIViewSetSubviewsNeedDisplayInShape, "i:ooB"),
++	G("_HIViewGetLayoutInfo", w_HIViewGetLayoutInfo, "i:op"),
++	G("_HIViewSetLayoutInfo", w_HIViewSetLayoutInfo, "i:op"),
++	G("_HIViewSetNeedsDisplay", w_HIViewSetNeedsDisplay, "i:oB"),
+ 	G("_ActiveNonFloatingWindow", w_ActiveNonFloatingWindow, "o:"),
+ 	G("_GetNextWindow", w_GetNextWindow, "o:o"),
+ 	G("_ShowWindow", w_ShowWindow, "v:o"), G("_HideWindow", w_HideWindow, "v:o"),
+@@ -235,4 +827,149 @@ static struct hfn carbon_windows_fns[] = {
+ 	G("_GetWindowEventTarget", w_GetWindowEventTarget, "o:o"),
+ };
+ 
+-void thunks_carbon_windows_init(void) { REGISTER(carbon_windows_fns); }
++static void t_NewCWindow(uint32_t *args, struct hres *r)
++{
++	const Rect *frame = A(1) ? G2H(A(1)) : NULL;
++	const unsigned char *title = A(2) ? G2H(A(2)) : NULL;
++	if (A(0) || !frame) { RET(0); return; }
++
++	__block NSWindow *window = nil;
++	const struct hi_rect32 bounds = {frame->left, frame->top,
++					frame->right - frame->left, frame->bottom - frame->top};
++	const uint32_t attributes = (A(6) & 0xff) ? kWindowCloseBoxAttribute : 0;
++	const BOOL visible = (A(3) & 0xff) != 0;
++	void (^make_window)(void) = ^{
++		void *handle = NULL;
++		if (w_HIWindowCreate(visible ? kDocumentWindowClass : kPlainWindowClass, NULL,
++				     NULL, kHICoordSpace72DPIGlobal, &bounds, &handle) != noErr)
++			return;
++		window = handle;
++		if (attributes) w_ChangeWindowAttributes(window, attributes, 0);
++		if (title) window.title = [[[NSString alloc] initWithBytes:title + 1 length:title[0]
++			encoding:NSMacOSRomanStringEncoding] autorelease] ?: @"";
++		if (visible) [window orderFront:nil];
++	};
++	if (NSThread.isMainThread) make_window();
++	else dispatch_sync(dispatch_get_main_queue(), make_window);
++	RET(hobj_wrap(window));
++}
++
++static NSView *w_GetWindowPort(void *handle) { return cocoa_window(handle).contentView; }
++static NSWindow *w_GetWindowFromPort(void *handle) { return cocoa_view(handle).window; }
++
++static unsigned char (*native_agl_set_drawable)(void *, void *);
++static void *(*native_agl_get_drawable)(void *);
++static unsigned char (*native_agl_get_cgl)(void *, CGLContextObj *);
++static unsigned char (*native_agl_destroy)(void *);
++static unsigned char (*native_agl_update)(void *);
++
++static NSMutableDictionary<NSValue *, NSOpenGLContext *> *agl_views;
++
++static unsigned char w_agl_set_drawable(void *context, void *drawable)
++{
++	if (!NSThread.isMainThread) {
++		__block unsigned char status;
++		dispatch_sync(dispatch_get_main_queue(), ^{ status = w_agl_set_drawable(context, drawable); });
++		return status;
++	}
++	NSValue *key = [NSValue valueWithPointer:context];
++	if (!drawable) {
++		[agl_views[key] clearDrawable];
++		[agl_views removeObjectForKey:key];
++		return native_agl_set_drawable(context, NULL);
++	}
++	NSView *view = cocoa_view(drawable);
++	CGLContextObj native_context = NULL;
++	if (!view || !native_agl_get_cgl(context, &native_context) || !native_context) return 0;
++	NSOpenGLContext *open_gl = agl_views[key];
++	if (!open_gl) {
++		open_gl = [[[NSOpenGLContext alloc] initWithCGLContextObj:native_context] autorelease];
++		if (!open_gl) return 0;
++		if (!agl_views) agl_views = [[NSMutableDictionary alloc] init];
++		agl_views[key] = open_gl;
++	}
++	[open_gl setView:view];
++	return 1;
++}
++
++static void *w_agl_get_drawable(void *context)
++{
++	if (!NSThread.isMainThread) {
++		__block void *view;
++		dispatch_sync(dispatch_get_main_queue(), ^{ view = w_agl_get_drawable(context); });
++		return view;
++	}
++	NSOpenGLContext *open_gl = agl_views[[NSValue valueWithPointer:context]];
++	return open_gl ? open_gl.view : native_agl_get_drawable(context);
++}
++
++static unsigned char w_agl_destroy(void *context)
++{
++	void (^detach)(void) = ^{
++		NSValue *key = [NSValue valueWithPointer:context];
++		[agl_views[key] clearDrawable];
++		[agl_views removeObjectForKey:key];
++	};
++	if (NSThread.isMainThread) detach();
++	else dispatch_sync(dispatch_get_main_queue(), detach);
++	return native_agl_destroy(context);
++}
++
++static unsigned char w_agl_update(void *context)
++{
++	if (!NSThread.isMainThread) {
++		__block unsigned char status;
++		dispatch_sync(dispatch_get_main_queue(), ^{ status = w_agl_update(context); });
++		return status;
++	}
++	NSOpenGLContext *open_gl = agl_views[[NSValue valueWithPointer:context]];
++	if (!open_gl) return native_agl_update(context);
++	[open_gl update];
++	return 1;
++}
++
++// The current SDK omits AGL, but Rosetta's system frameworks can still
++// expose these entry points. Register only symbols available on this host.
++static struct hfn agl_functions[] = {
++	G("_aglChoosePixelFormat", NULL, "o:pip"),
++	G("_aglCreateContext", NULL, "o:oo"),
++	G("_aglDestroyContext", w_agl_destroy, "b:o"),
++	G("_aglDestroyPixelFormat", NULL, "v:o"),
++	G("_aglEnable", NULL, "b:ou"),
++	G("_aglErrorString", NULL, "S:u"),
++	G("_aglGetCGLContext", NULL, "b:oO"),
++	G("_aglGetCurrentContext", NULL, "o:"),
++	G("_aglGetDrawable", w_agl_get_drawable, "o:o"),
++	G("_aglGetError", NULL, "u:"),
++	G("_aglSetCurrentContext", NULL, "b:o"),
++	G("_aglSetDrawable", w_agl_set_drawable, "b:oo"),
++	G("_aglSetFullScreen", NULL, "b:oiiii"),
++	G("_aglSetInteger", NULL, "b:oup"),
++	G("_aglUpdateContext", w_agl_update, "b:o"),
++};
++
++static void register_agl(void)
++{
++	void *framework = dlopen("/System/Library/Frameworks/AGL.framework/Versions/A/AGL", RTLD_LAZY | RTLD_LOCAL);
++	if (!framework) return;
++
++	native_agl_set_drawable = dlsym(framework, "aglSetDrawable");
++	native_agl_get_drawable = dlsym(framework, "aglGetDrawable");
++	native_agl_get_cgl = dlsym(framework, "aglGetCGLContext");
++	native_agl_destroy = dlsym(framework, "aglDestroyContext");
++	native_agl_update = dlsym(framework, "aglUpdateContext");
++	if (!native_agl_set_drawable || !native_agl_get_drawable || !native_agl_get_cgl ||
++	    !native_agl_destroy || !native_agl_update) return;
++
++	for (size_t i = 0; i < sizeof agl_functions / sizeof agl_functions[0]; i++) {
++		struct hfn *function = &agl_functions[i];
++		if (!function->fn) function->fn = dlsym(framework, function->name + 1);
++		if (function->fn) thunk_register(function, 1);
++	}
++}
++
++void thunks_carbon_windows_init(void)
++{
++	REGISTER(carbon_windows_fns);
++	register_agl();
++}
+diff --git a/src/cpu.c b/src/cpu.c
+index b70a488..4cf3d85 100644
+--- a/src/cpu.c
++++ b/src/cpu.c
+@@ -3,6 +3,7 @@
+ #include "mac32.h"
+ #include <string.h>
+ #include <stdarg.h>
++#include <stdatomic.h>
+ #include <pthread.h>
+ #include <signal.h>
+ #include <unistd.h>
+@@ -25,19 +26,67 @@ static g32 stubs;			// 10-byte "push idx; jmp hostcall" stubs
+ 
+ static pthread_key_t tsd_key;		// slot read by the trampoline via %gs
+ static __thread g32 guest_stack_top;
++static __thread uint32_t guest_stack_size;
++
++// A guest collector may suspend other guest threads while holding its own
++// allocator lock. Access the stack snapshots without taking a host lock.
++struct guest_thread_state {
++	_Atomic mach_port_t port;
++	_Atomic g32 base, top, frame;
++};
++static struct guest_thread_state guest_threads[256];
++static __thread struct guest_thread_state *own_guest_thread;
++static int track_guest_threads;
++
++static struct guest_thread_state *find_guest_thread(mach_port_t port)
++{
++	if (!MACH_PORT_VALID(port)) return NULL;
++	for (size_t i = 0; i < sizeof guest_threads / sizeof guest_threads[0]; i++)
++		if (atomic_load(&guest_threads[i].port) == port) return &guest_threads[i];
++	return NULL;
++}
++
++static void register_guest_thread(g32 base, g32 top)
++{
++	for (size_t i = 0; i < sizeof guest_threads / sizeof guest_threads[0]; i++) {
++		struct guest_thread_state *slot = &guest_threads[i];
++		mach_port_t unused = MACH_PORT_NULL;
++		if (!atomic_compare_exchange_strong(&slot->port, &unused, MACH_PORT_DEAD)) continue;
++		atomic_store(&slot->base, base);
++		atomic_store(&slot->top, top);
++		atomic_store(&slot->frame, 0);
++		own_guest_thread = slot;
++		atomic_store(&slot->port, pthread_mach_thread_np(pthread_self()));
++		return;
++	}
++	die("too many tracked guest threads");
++}
+ 
+ // each thread's guest stack goes back when the thread ends (GCD retires
+ // idle worker threads all the time, and each one that ran guest code has one)
+ static pthread_key_t stack_key;
+ static void free_stack(void *base)
+ {
++	if (own_guest_thread) {
++		atomic_store(&own_guest_thread->port, MACH_PORT_NULL);
++		own_guest_thread = NULL;
++	}
+ 	low_free((g32)(uintptr_t)base);
+ 	guest_stack_top = 0;	// a guest key destructor that runs later gets a new one
++	guest_stack_size = 0;
+ }
+ 
+ 
+ void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r);
+ 
++static void tracked_hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
++{
++	struct guest_thread_state *slot = own_guest_thread;
++	g32 outer = atomic_exchange(&slot->frame, (g32)(uintptr_t)(args - 6));
++	hostcall_dispatch(idx, args, r);
++	atomic_store(&slot->frame, outer);
++}
++
+ // read guest memory without faulting inside the signal handler
+ static int safe_read32(g32 a, g32 *out)
+ {
+@@ -133,7 +182,10 @@ void cpu_init(void)
+ 	memcpy(G2H(tramp), t_start, tlen);
+ 	*(uint16_t *)G2H(TADDR(t_cs32)) = (uint16_t)((sel << 3) | 7);
+ 	*(uint64_t *)G2H(TADDR(t_tsd_off)) = (uint64_t)tsd_key * 8;
+-	*(uint64_t *)G2H(TADDR(t_dispatch)) = (uint64_t)(uintptr_t)hostcall_dispatch;
++	const char *track = getenv("MAC32_GUEST_THREAD_STATE");
++	track_guest_threads = track && !strcmp(track, "1");
++	*(uint64_t *)G2H(TADDR(t_dispatch)) =
++		(uint64_t)(uintptr_t)(track_guest_threads ? tracked_hostcall_dispatch : hostcall_dispatch);
+ 	if (mprotect(G2H(tramp & ~0xfffu), (tlen + 0xfff) & ~0xfffu,
+ 		     PROT_READ | PROT_WRITE | PROT_EXEC))
+ 		die("mprotect trampoline");
+@@ -165,7 +217,11 @@ g32 make_stub(uint32_t idx)
+ // The per-thread slot where t_call32 keeps the host stack pointer. A host
+ // longjmp out of guest code must put back the value it had before the call.
+ uint64_t cpu_tsd_get(void) { return (uint64_t)(uintptr_t)pthread_getspecific(tsd_key); }
+-void cpu_tsd_set(uint64_t v) { pthread_setspecific(tsd_key, (void *)(uintptr_t)v); }
++void cpu_tsd_set(uint64_t v)
++{
++	pthread_setspecific(tsd_key, (void *)(uintptr_t)v);
++	if (own_guest_thread) atomic_store(&own_guest_thread->frame, v ? *(const g32 *)(uintptr_t)v : 0);
++}
+ 
+ // the crash report needs a stack of its own: the usual reason to crash is
+ // having used this thread's stack up
+@@ -183,7 +239,74 @@ void cpu_thread_init(uint32_t stack_size)
+ 	alt_stack();
+ 	g32 base = low_pages(stack_size, PROT_READ | PROT_WRITE);
+ 	guest_stack_top = base + stack_size - 64;
++	guest_stack_size = stack_size;
+ 	pthread_setspecific(stack_key, (void *)(uintptr_t)base);
++	if (track_guest_threads) register_guest_thread(base, base + stack_size);
++}
++
++g32 cpu_guest_stack_bounds(uint32_t *size)
++{
++	if (size) *size = guest_stack_size;
++	return guest_stack_top ? guest_stack_top + 64 : 0;
++}
++
++kern_return_t cpu_guest_thread_suspend(mach_port_t port)
++{
++	if (!find_guest_thread(port) || port == pthread_mach_thread_np(pthread_self()))
++		return KERN_INVALID_ARGUMENT;
++	return thread_suspend(port);
++}
++
++kern_return_t cpu_guest_thread_state(mach_port_t port, int flavor, uint32_t *words, uint32_t *count)
++{
++	struct guest_thread_state *slot = find_guest_thread(port);
++	if (!slot || flavor != x86_THREAD_STATE32 || !words || !count || *count < x86_THREAD_STATE32_COUNT)
++		return KERN_INVALID_ARGUMENT;
++
++	x86_thread_state64_t native;
++	mach_msg_type_number_t native_count = x86_THREAD_STATE64_COUNT;
++	kern_return_t rc = thread_get_state(port, x86_THREAD_STATE64, (thread_state_t)&native, &native_count);
++	if (rc != KERN_SUCCESS) return rc;
++
++	g32 base = atomic_load(&slot->base), top = atomic_load(&slot->top);
++	g32 frame = atomic_load(&slot->frame);
++	if (atomic_load(&slot->port) != port) return KERN_INVALID_ARGUMENT;
++	x86_thread_state32_t guest = {0};
++
++	if (native.__rsp >= base && native.__rsp < top) {
++		guest.__eax = (g32)native.__rax;
++		guest.__ebx = (g32)native.__rbx;
++		guest.__ecx = (g32)native.__rcx;
++		guest.__edx = (g32)native.__rdx;
++		guest.__edi = (g32)native.__rdi;
++		guest.__esi = (g32)native.__rsi;
++		guest.__ebp = (g32)native.__rbp;
++		guest.__esp = (g32)native.__rsp;
++		guest.__eip = (g32)native.__rip;
++		guest.__eflags = (g32)native.__rflags;
++		guest.__cs = (g32)native.__cs;
++	} else if (frame >= base && frame <= top - 6 * sizeof(g32)) {
++		// cdecl preserves the four saved guest registers. The caller's
++		// remaining roots are in the guest argument area above this frame.
++		g32 saved[6];
++		vm_size_t bytes = sizeof saved;
++		rc = vm_read_overwrite(mach_task_self(), frame, bytes, (vm_address_t)saved, &bytes);
++		if (rc != KERN_SUCCESS) return rc;
++		if (bytes != sizeof saved) return KERN_FAILURE;
++		guest.__ebx = saved[0];
++		guest.__edi = saved[1];
++		guest.__esi = saved[2];
++		guest.__ebp = saved[3];
++		guest.__esp = frame;
++		guest.__eip = saved[5];
++	} else {
++		// During a mode-switch boundary there may be no published frame.
++		// Give the conservative collector the whole mapped guest stack.
++		guest.__esp = base;
++	}
++	memcpy(words, &guest, sizeof guest);
++	*count = x86_THREAD_STATE32_COUNT;
++	return KERN_SUCCESS;
+ }
+ 
+ // While a native function is handling a guest call, its t_call32 frame
+diff --git a/src/gl_special.c b/src/gl_special.c
+index 1bd4042..d1e4962 100644
+--- a/src/gl_special.c
++++ b/src/gl_special.c
+@@ -1,8 +1,9 @@
+ // OpenGL calls that cannot be plain signature thunks: arrays of pointers,
+-// pointer results, and mapped buffers (legacy GL 2.1 context only) (host mappings sit above 4 GB, so the
+-// guest writes into a low shadow copy that we push back on flush/unmap).
++// pointer results, and mapped buffers. Host mappings sit above 4 GB, so guest code writes into
++// a low shadow copy that the bridge copies back on flush or unmap.
+ #include <OpenGL/glu.h>
+ #include <OpenGL/OpenGL.h>
++#include <OpenGL/CGLDevice.h>
+ #include <OpenGL/gl.h>
+ #include <OpenGL/glext.h>
+ #include <string.h>
+@@ -104,9 +105,20 @@ static void t_glGetString(uint32_t *args, struct hres *r) { RET(keep_string(glGe
+ static void t_glGetStringi(uint32_t *args, struct hres *r) { RET(keep_string(glGetStringi(A(0), A(1)))); }
+ 
+ // ---- mapped buffers ---------------------------------------------------------
+-// One shadow per buffer object name, kept between maps and freed when the
+-// buffer is deleted. (Mapping state is per context in GL; the game uses one.)
+-struct mapping { GLuint buf; void *host; g32 shadow; uint32_t cap, size, off; int explicit_flush, flushed, write; };
++extern GLvoid *glMapBufferRange(GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access);
++extern void glFlushMappedBufferRange(GLenum target, GLintptr offset, GLsizeiptr length);
++
++enum { map_read = 1, map_write = 2, map_explicit_flush = 0x10 };
++// Buffer names are shared only within a CGL share group.
++struct mapping {
++	CGLShareGroupObj group;
++	GLuint buf;
++	void *host;
++	g32 shadow;
++	uint32_t cap, size;
++	int explicit_flush, flushed, write, range;
++};
++static pthread_mutex_t map_lock = PTHREAD_MUTEX_INITIALIZER;
+ static struct mapping *maps;
+ static uint32_t nmaps, capmaps;
+ 
+@@ -117,19 +129,25 @@ static GLenum binding_of(GLenum target)
+ 	case GL_ELEMENT_ARRAY_BUFFER: return GL_ELEMENT_ARRAY_BUFFER_BINDING;
+ 	case GL_PIXEL_PACK_BUFFER: return GL_PIXEL_PACK_BUFFER_BINDING;
+ 	case GL_PIXEL_UNPACK_BUFFER: return GL_PIXEL_UNPACK_BUFFER_BINDING;
+-	default: die("glMapBuffer: unknown target %#x", target);
++	case 0x8a11: return 0x8a28; // GL_UNIFORM_BUFFER and GL_UNIFORM_BUFFER_BINDING
++	case GL_TRANSFORM_FEEDBACK_BUFFER_EXT: return GL_TRANSFORM_FEEDBACK_BUFFER_BINDING_EXT;
++	case 0x8f36: case 0x8f37: return target; // GL_COPY_READ_BUFFER and GL_COPY_WRITE_BUFFER
++	default: return 0;
+ 	}
+ }
+-static struct mapping *find_buf(GLuint b)
++static struct mapping *find_buf(CGLShareGroupObj group, GLuint b)
+ {
+-	for (uint32_t i = 0; i < nmaps; i++) if (maps[i].buf == b) return &maps[i];
++	for (uint32_t i = 0; i < nmaps; i++) if (maps[i].group == group && maps[i].buf == b) return &maps[i];
+ 	return NULL;
+ }
+ static struct mapping *mapping_for(GLenum target, int create)
+ {
++	const GLenum binding = binding_of(target);
++	if (!binding) return NULL;
+ 	GLint b = 0;
+-	glGetIntegerv(binding_of(target), &b);
+-	struct mapping *m = find_buf((GLuint)b);
++	glGetIntegerv(binding, &b);
++	CGLShareGroupObj group = CGLGetShareGroup(CGLGetCurrentContext());
++	struct mapping *m = find_buf(group, (GLuint)b);
+ 	if (m || !create) return m;
+ 	if (nmaps == capmaps) {
+ 		capmaps = capmaps ? capmaps * 2 : 256;
+@@ -137,17 +155,21 @@ static struct mapping *mapping_for(GLenum target, int create)
+ 	}
+ 	m = &maps[nmaps++];
+ 	memset(m, 0, sizeof *m);
++	m->group = group;
+ 	m->buf = (GLuint)b;
+ 	return m;
+ }
+ static void forget_buffers(GLsizei n, const GLuint *names)
+ {
++	CGLShareGroupObj group = CGLGetShareGroup(CGLGetCurrentContext());
++	pthread_mutex_lock(&map_lock);
+ 	for (GLsizei i = 0; i < n; i++) {
+-		struct mapping *m = find_buf(names[i]);
++		struct mapping *m = find_buf(group, names[i]);
+ 		if (!m) continue;
+ 		gfree(m->shadow);
+ 		*m = maps[--nmaps];
+ 	}
++	pthread_mutex_unlock(&map_lock);
+ }
+ static void t_glDeleteBuffers(uint32_t *args, struct hres *r)
+ {
+@@ -161,10 +183,16 @@ static void t_glDeleteBuffersARB(uint32_t *args, struct hres *r)
+ 	forget_buffers((GLsizei)A(0), G2H(A(1)));
+ 	glDeleteBuffersARB((GLsizei)A(0), G2H(A(1)));
+ }
+-static g32 shadow_map(GLenum target, void *host, uint32_t off, uint32_t size, int read, int write, int explicit_flush)
++static g32 shadow_map(GLenum target, void *host, uint32_t size, int read, int write, int explicit_flush, int range)
+ {
+ 	if (!host) return 0;
++	pthread_mutex_lock(&map_lock);
+ 	struct mapping *m = mapping_for(target, 1);
++	if (!m) {
++		pthread_mutex_unlock(&map_lock);
++		glUnmapBuffer(target);
++		return 0;
++	}
+ 	if (m->cap < size) {
+ 		gfree(m->shadow);
+ 		m->cap = size;
+@@ -172,12 +200,14 @@ static g32 shadow_map(GLenum target, void *host, uint32_t off, uint32_t size, in
+ 	}
+ 	m->host = host;
+ 	m->size = size;
+-	m->off = off;
++	m->range = range;
+ 	m->write = write;
+ 	m->explicit_flush = explicit_flush;
+ 	m->flushed = 0;
+ 	if (read) memcpy(G2H(m->shadow), host, size);
+-	return m->shadow;
++	g32 shadow = m->shadow;
++	pthread_mutex_unlock(&map_lock);
++	return shadow;
+ }
+ static void t_glMapBuffer(uint32_t *args, struct hres *r)
+ {
+@@ -191,30 +221,59 @@ static void t_glMapBuffer(uint32_t *args, struct hres *r)
+ 	GLint size = 0, flushable = GL_TRUE;
+ 	glGetBufferParameteriv(A(0), GL_BUFFER_SIZE, &size);
+ 	glGetBufferParameteriv(A(0), GL_BUFFER_FLUSHING_UNMAP_APPLE, &flushable);
+-	RET(shadow_map(A(0), h, 0, (uint32_t)size, A(1) != GL_WRITE_ONLY, A(1) != GL_READ_ONLY, !flushable));
++	RET(shadow_map(A(0), h, (uint32_t)size, A(1) != GL_WRITE_ONLY, A(1) != GL_READ_ONLY, !flushable, 0));
++}
++static void t_glMapBufferRange(uint32_t *args, struct hres *r)
++{
++	GLbitfield access = A(3);
++	void *host = glMapBufferRange(A(0), (int32_t)A(1), (int32_t)A(2), access);
++	RET(shadow_map(A(0), host, A(2), access & map_read, access & map_write,
++		       access & map_explicit_flush, 1));
++}
++
++static void copy_mapped_range(GLenum target, uint32_t offset, uint32_t length)
++{
++	pthread_mutex_lock(&map_lock);
++	struct mapping *m = mapping_for(target, 0);
++	if (m && m->host && m->write && offset <= m->size && length <= m->size - offset) {
++		memcpy((char *)m->host + offset, (char *)G2H(m->shadow) + offset, length);
++		m->flushed = 1;
++	}
++	pthread_mutex_unlock(&map_lock);
+ }
++
+ static void t_glFlushMappedBufferRangeAPPLE(uint32_t *args, struct hres *r)
+ {
+ 	(void)r;
+-	struct mapping *m = mapping_for(A(0), 0);
+-	if (!m) return;
+-	memcpy((char *)m->host + A(1), (char *)G2H(m->shadow) + A(1), A(2));
+-	m->flushed = 1;
+-	glFlushMappedBufferRangeAPPLE(A(0), (GLintptr)A(1), (GLsizeiptr)A(2));
++	copy_mapped_range(A(0), A(1), A(2));
++	glFlushMappedBufferRangeAPPLE(A(0), (int32_t)A(1), (int32_t)A(2));
++}
++
++static void t_glFlushMappedBufferRange(uint32_t *args, struct hres *r)
++{
++	(void)r;
++	copy_mapped_range(A(0), A(1), A(2));
++	glFlushMappedBufferRange(A(0), (int32_t)A(1), (int32_t)A(2));
+ }
++
+ static void t_glUnmapBuffer(uint32_t *args, struct hres *r)
+ {
++	pthread_mutex_lock(&map_lock);
+ 	struct mapping *m = mapping_for(A(0), 0);
+-	if (m && m->write && !(m->explicit_flush && m->flushed))
++	if (m && m->host && m->write && (!m->explicit_flush || (!m->range && !m->flushed)))
+ 		memcpy(m->host, G2H(m->shadow), m->size);
+ 	if (m) m->host = NULL;
++	pthread_mutex_unlock(&map_lock);
+ 	RET(glUnmapBuffer(A(0)));
+ }
++
+ static void t_glGetBufferPointerv(uint32_t *args, struct hres *r)
+ {
+ 	(void)r;
++	pthread_mutex_lock(&map_lock);
+ 	struct mapping *m = mapping_for(A(0), 0);
+ 	*(g32 *)G2H(A(2)) = m && m->host ? m->shadow : 0;
++	pthread_mutex_unlock(&map_lock);
+ }
+ 
+ extern void dirt3_cancel_gpu_query(void);
+@@ -253,6 +312,8 @@ static struct hfn gls[] = {
+ 	R("_glGetVertexAttribPointervARB", t_glGetVertexAttribPointerv),
+ 	R("_glGetString", t_glGetString), R("_glGetStringi", t_glGetStringi),
+ 	R("_glMapBuffer", t_glMapBuffer), R("_glMapBufferARB", t_glMapBuffer),
++	R("_glMapBufferRange", t_glMapBufferRange),
++	R("_glFlushMappedBufferRange", t_glFlushMappedBufferRange),
+ 	R("_glFlushMappedBufferRangeAPPLE", t_glFlushMappedBufferRangeAPPLE),
+ 	R("_glUnmapBuffer", t_glUnmapBuffer), R("_glUnmapBufferARB", t_glUnmapBuffer),
+ 	R("_glDeleteBuffers", t_glDeleteBuffers), R("_glDeleteBuffersARB", t_glDeleteBuffersARB),
+diff --git a/src/legacy.m b/src/legacy.m
+index c36b53d..0ae36b4 100644
+--- a/src/legacy.m
++++ b/src/legacy.m
+@@ -816,9 +816,213 @@ static OSStatus w_InstallEventLoopTimer(EventLoopRef loop, double delay, double
+ 	return InstallEventLoopTimer(loop, delay, interval, call_event_timer, (void *)(uintptr_t)bits, timer);
+ }
+ 
++static void w_RunApplicationEventLoop(void)
++{
++	[[NSApplication sharedApplication] run];
++}
++
++static OSStatus w_ReceiveNextEvent(uint32_t count, const EventTypeSpec *types,
++				  double timeout, Boolean pull, EventRef *event)
++{
++	const char *enabled = getenv("MAC32_NATIVE_CARBON_QUEUE");
++	if (!enabled || strcmp(enabled, "1")) return eventLoopTimedOutErr;
++	return ReceiveNextEvent(count, types, timeout, pull, event);
++}
++
++static void w_QuitApplicationEventLoop(void)
++{
++	[NSApp stop:nil];
++	[NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
++				    location:NSZeroPoint modifierFlags:0 timestamp:0
++				    windowNumber:0 context:nil subtype:0 data1:0 data2:0]
++		 atStart:NO];
++}
++
++// These HIToolbox symbols are exported on the tested host even though the
++// SDK declares them only for 32-bit programs. The native document is opaque.
++extern OSErr NewTSMDocument(SInt16 count, OSType *types, void **document, intptr_t refcon);
++extern OSErr ActivateTSMDocument(void *document);
++extern OSErr DeleteTSMDocument(void *document);
++extern OSErr FixTSMDocument(void *document);
++extern OSErr UseInputWindow(void *document, Boolean use_window);
++extern EventTargetRef GetUserFocusEventTarget(void);
++extern MenuRef AcquireRootMenu(void);
++extern OSStatus CreateNewMenu(MenuID menu, MenuAttributes attributes, MenuRef *out_menu);
++extern OSStatus AppendMenuItemTextWithCFString(MenuRef menu, CFStringRef text, MenuItemAttributes attrs,
++					      MenuCommand command, MenuItemIndex *out_index);
++extern UInt16 CountMenuItems(MenuRef menu);
++extern OSStatus ChangeMenuItemAttributes(MenuRef menu, MenuItemIndex index, MenuItemAttributes set,
++					 MenuItemAttributes clear);
++extern OSStatus CopyMenuItemTextAsCFString(MenuRef menu, MenuItemIndex index, CFStringRef *out_text);
++extern OSStatus SetMenuItemHierarchicalMenu(MenuRef menu, MenuItemIndex index, MenuRef submenu);
++extern OSStatus InsertMenuItemTextWithCFString(MenuRef menu, CFStringRef text, MenuItemIndex after,
++					      MenuItemAttributes attrs, MenuCommand command);
++extern void DeleteMenuItem(MenuRef menu, MenuItemIndex index);
++extern OSStatus DeleteMenuItems(MenuRef menu, MenuItemIndex first, ItemCount count);
++extern void DisableMenuItem(MenuRef menu, MenuItemIndex index);
++extern void EnableMenuItem(MenuRef menu, MenuItemIndex index);
++extern OSStatus GetIndMenuItemWithCommandID(MenuRef menu, MenuCommand command, UInt32 position,
++					   MenuRef *out_menu, MenuItemIndex *out_index);
++extern OSErr GetMenuItemCommandID(MenuRef menu, MenuItemIndex index, MenuCommand *out_command);
++extern OSStatus GetMenuItemProperty(MenuRef menu, MenuItemIndex index, OSType creator, OSType tag,
++				    ByteCount capacity, ByteCount *size, void *buffer);
++extern OSErr SetMenuItemCommandID(MenuRef menu, MenuItemIndex index, MenuCommand command);
++extern OSStatus SetMenuItemCommandKey(MenuRef menu, MenuItemIndex index, Boolean virtual_key, UInt16 key);
++extern OSErr SetMenuItemModifiers(MenuRef menu, MenuItemIndex index, UInt8 modifiers);
++extern OSStatus SetMenuItemTextWithCFString(MenuRef menu, MenuItemIndex index, CFStringRef text);
++
++extern void SetItemMark(MenuRef menu, MenuItemIndex index, CharParameter mark);
++extern OSStatus CopyMenuTitleAsCFString(MenuRef menu, CFStringRef *out_title);
++extern void DisableMenuCommand(MenuRef menu, MenuCommand command);
++extern OSStatus HIMenuSetFont(MenuRef menu, MenuItemIndex index, CTFontRef font);
++extern OSStatus SetMenuTitleWithCFString(MenuRef menu, CFStringRef title);
++
++// Modern HIToolbox no longer provides the Carbon Help Manager menu.
++static OSStatus w_HMGetHelpMenu(MenuRef *out_menu, MenuItemIndex *first_custom_item)
++{
++	static MenuRef help_menu;
++	if (!out_menu) return paramErr;
++	if (!help_menu) {
++		MenuRef menu = NULL;
++		OSStatus status = CreateNewMenu(0, 0, &menu);
++		if (status != noErr) return status;
++		NSString *title = [NSBundle.mainBundle localizedStringForKey:@"Help" value:@"Help" table:nil];
++		status = SetMenuTitleWithCFString(menu, (__bridge CFStringRef)title);
++		if (status != noErr) {
++			CFRelease(menu);
++			return status;
++		}
++		help_menu = menu;
++	}
++	*out_menu = help_menu;
++	if (first_custom_item) *first_custom_item = CountMenuItems(help_menu) + 1;
++	return noErr;
++}
++
++static void w_EnableMenuCommand(MenuRef menu, MenuCommand command)
++{
++	MenuRef matching_menu;
++	MenuItemIndex matching_item;
++	for (UInt32 position = 1;
++	     GetIndMenuItemWithCommandID(menu, command, position, &matching_menu, &matching_item) == noErr;
++	     position++)
++		EnableMenuItem(matching_menu, matching_item);
++}
++
++extern OSStatus GetStandardAlertDefaultParams(AlertStdCFStringAlertParamPtr params, UInt32 version);
++extern OSStatus CreateStandardAlert(AlertType type, CFStringRef title, CFStringRef detail,
++				    const AlertStdCFStringAlertParamRec *params, DialogRef *dialog);
++extern OSStatus RunStandardAlert(DialogRef dialog, ModalFilterUPP filter, DialogItemIndex *item);
++
++struct __attribute__((packed, aligned(2))) alert_params32 {
++	uint32_t version;
++	uint8_t movable, help;
++	g32 default_text, cancel_text, other_text;
++	int16_t default_button, cancel_button;
++	uint16_t position;
++	uint32_t flags;
++	g32 icon;
++};
++
++_Static_assert(offsetof(struct alert_params32, flags) == 24, "Carbon i386 alert layout");
++
++static g32 alert_text_to_guest(CFStringRef text)
++{
++	return (intptr_t)text == -1 ? UINT32_MAX : hobj_wrap(text);
++}
++
++static CFStringRef alert_text_to_host(g32 text)
++{
++	return text == UINT32_MAX ? (CFStringRef)(intptr_t)-1 : hobj_unwrap(text);
++}
++
++static void t_GetStandardAlertDefaultParams(uint32_t *args, struct hres *r)
++{
++	if (!A(0)) { RET(paramErr); return; }
++	AlertStdCFStringAlertParamRec host = {0};
++	OSStatus status = GetStandardAlertDefaultParams(&host, A(1));
++	if (status != noErr) { RET(status); return; }
++	struct alert_params32 *guest = G2H(A(0));
++	guest->version = host.version;
++	guest->movable = host.movable;
++	guest->help = host.helpButton;
++	guest->default_text = alert_text_to_guest(host.defaultText);
++	guest->cancel_text = alert_text_to_guest(host.cancelText);
++	guest->other_text = alert_text_to_guest(host.otherText);
++	guest->default_button = host.defaultButton;
++	guest->cancel_button = host.cancelButton;
++	guest->position = host.position;
++	guest->flags = host.flags;
++	if (host.version == kStdCFStringAlertVersionTwo) guest->icon = hobj_wrap(host.icon);
++	RET(noErr);
++}
++
++static void t_CreateStandardAlert(uint32_t *args, struct hres *r)
++{
++	if (!A(4)) { RET(paramErr); return; }
++	const struct alert_params32 *guest = A(3) ? G2H(A(3)) : NULL;
++	AlertStdCFStringAlertParamRec host = {0};
++	if (guest) {
++		host.version = guest->version;
++		host.movable = guest->movable;
++		host.helpButton = guest->help;
++		host.defaultText = alert_text_to_host(guest->default_text);
++		host.cancelText = alert_text_to_host(guest->cancel_text);
++		host.otherText = alert_text_to_host(guest->other_text);
++		host.defaultButton = guest->default_button;
++		host.cancelButton = guest->cancel_button;
++		host.position = guest->position;
++		host.flags = guest->flags;
++		if (host.version == kStdCFStringAlertVersionTwo) host.icon = hobj_unwrap(guest->icon);
++	}
++	DialogRef dialog = NULL;
++	OSStatus status = CreateStandardAlert((AlertType)A(0), hobj_unwrap(A(1)), hobj_unwrap(A(2)),
++					      guest ? &host : NULL, &dialog);
++	U32(A(4)) = status == noErr ? hobj_wrap(dialog) : 0;
++	RET(status);
++}
++
++static OSStatus w_RunStandardAlert(DialogRef dialog, g32 filter, DialogItemIndex *item)
++{
++	if (filter) return unimpErr;
++	return RunStandardAlert(dialog, NULL, item);
++}
++
++static int w_GetMenuItemCommandID(MenuRef menu, MenuItemIndex index, MenuCommand *command)
++{
++	return GetMenuItemCommandID(menu, index, command);
++}
++
++static int w_SetMenuItemCommandID(MenuRef menu, MenuItemIndex index, MenuCommand command)
++{
++	return SetMenuItemCommandID(menu, index, command);
++}
++
++static int w_SetMenuItemModifiers(MenuRef menu, MenuItemIndex index, UInt8 modifiers)
++{
++	return SetMenuItemModifiers(menu, index, modifiers);
++}
++
++static int w_NewTSMDocument(int count, OSType *types, void **document, int32_t refcon)
++{
++	return NewTSMDocument((SInt16)count, types, document, refcon);
++}
++
++static int w_ActivateTSMDocument(void *document) { return ActivateTSMDocument(document); }
++static int w_DeleteTSMDocument(void *document) { return DeleteTSMDocument(document); }
++static int w_FixTSMDocument(void *document) { return FixTSMDocument(document); }
++static int w_UseInputWindow(void *document, int use_window) { return UseInputWindow(document, use_window != 0); }
++static uint32_t w_MPProcessors(void) { return (uint32_t)[[NSProcessInfo processInfo] activeProcessorCount]; }
++
+ static int w_RemoveEventHandler(EventHandlerRef h) { return RemoveEventHandler(h); }
+ static int w_CallNextEventHandler(EventHandlerCallRef c, EventRef e) { return CallNextEventHandler(c, e); }
+ // (event, name, desiredType, *actualType, bufferSize, *actualSize (ByteCount), data)
++static int event_parameter_is_object(EventParamType type)
++{
++	return type == typeHIObjectRef || type == typeWindowRef || type == typeControlRef ||
++	       type == typeMenuRef || type == typeEventRef;
++}
++
+ static void t_GetEventParameter(uint32_t *args, struct hres *r)
+ {
+ 	ByteCount n = 0;
+@@ -829,13 +1033,13 @@ static void t_GetEventParameter(uint32_t *args, struct hres *r)
+ 	    GetEventParameter(event, A(1), wanted, &t, 0, NULL, NULL) == noErr)
+ 		wanted = t;
+ 	OSStatus rc;
+-	if (wanted == typeHIObjectRef || wanted == typeVoidPtr) {
++	if (event_parameter_is_object(wanted) || wanted == typeVoidPtr) {
+ 		void *pointer = NULL;
+ 		if (A(6) && A(4) < sizeof(g32)) { RET(paramErr); return; }
+ 		rc = GetEventParameter(event, A(1), wanted, &t, sizeof pointer, &n, &pointer);
+ 		if (rc == noErr) {
+ 			if (wanted == typeVoidPtr && (uintptr_t)pointer >= LOW_END) { RET(paramErr); return; }
+-			if (A(6)) U32(A(6)) = wanted == typeHIObjectRef ? hobj_wrap(pointer) : H2G(pointer);
++			if (A(6)) U32(A(6)) = event_parameter_is_object(wanted) ? hobj_wrap(pointer) : H2G(pointer);
+ 			n = sizeof(g32);
+ 		}
+ 	} else {
+@@ -877,6 +1081,111 @@ static OSErr encode_process_spec(const FSRef *ref, g32 out)
+ 	return noErr;
+ }
+ 
++struct __attribute__((packed, aligned(2))) fs_make_ref32 {
++	uint8_t queue_header[16];
++	int16_t result;
++	g32 name;
++	int16_t volume;
++	uint8_t catalog_fields[24];
++	uint32_t directory;
++	g32 spec, parent, output;
++};
++
++_Static_assert(offsetof(struct fs_make_ref32, directory) == 48, "i386 FSRefParam layout");
++_Static_assert(offsetof(struct fs_make_ref32, output) == 60, "i386 FSRefParam output");
++
++static void t_PBMakeFSRefSync(uint32_t *args, struct hres *r)
++{
++	if (!A(0)) { RET(paramErr); return; }
++	struct fs_make_ref32 *guest = G2H(A(0));
++	const unsigned char *path = guest->name ? G2H(guest->name) : NULL;
++	FSRef *target = guest->output ? G2H(guest->output) : NULL;
++	if (!target) { guest->result = paramErr; RET(paramErr); return; }
++
++	FSRef parent;
++	FSRefParam host = {.ioVRefNum = guest->volume, .ioDirID = guest->directory, .newRef = &parent};
++	OSStatus status = PBFSResolveNodeIDSync(&host);
++	if (status == noErr && (!path || !path[0])) *target = parent;
++	else if (status == noErr) {
++		CFStringRef name = CFStringCreateWithPascalString(NULL, path, kCFStringEncodingMacRoman);
++		if (!name) status = memFullErr;
++		else {
++			CFIndex length = CFStringGetLength(name);
++			UniChar characters[255];
++			CFStringGetCharacters(name, CFRangeMake(0, length), characters);
++			status = FSMakeFSRefUnicode(&parent, (UniCharCount)length, characters, kTextEncodingUnknown, target);
++			CFRelease(name);
++		}
++	}
++	guest->result = (OSErr)status;
++	RET(status);
++}
++
++static void unpack_catalog_info(FSCatalogInfo *host, const unsigned char *guest, FSCatalogInfoBitmap fields)
++{
++	const size_t permissions = offsetof(FSCatalogInfo, permissions);
++	const size_t tail = offsetof(FSCatalogInfo, finderInfo);
++	memcpy(host, guest, permissions + 12);
++	memcpy((unsigned char *)host + tail, guest + permissions + 16, sizeof *host - tail);
++	host->permissions.fileSec = NULL;
++	if (fields & kFSCatInfoFSFileSecurityRef) {
++		g32 security;
++		memcpy(&security, guest + permissions + 12, sizeof security);
++		host->permissions.fileSec = hobj_unwrap(security);
++	}
++}
++
++static void t_FSCreateFileUnicode(uint32_t *args, struct hres *r)
++{
++	FSCatalogInfo info;
++	if (A(4)) unpack_catalog_info(&info, G2H(A(4)), A(3));
++	FSRef temporary;
++	FSRef *created = A(5) ? G2H(A(5)) : A(6) ? &temporary : NULL;
++	OSStatus status = FSCreateFileUnicode(G2H(A(0)), A(1), G2H(A(2)), A(3),
++		A(4) ? &info : NULL, created, NULL);
++	if (status == noErr && A(6)) status = encode_process_spec(created, A(6));
++	RET(status);
++}
++
++static void t_FSSetCatalogInfo(uint32_t *args, struct hres *r)
++{
++	if (!A(2)) { RET(paramErr); return; }
++	FSCatalogInfo info;
++	unpack_catalog_info(&info, G2H(A(2)), A(1));
++	RET(FSSetCatalogInfo(G2H(A(0)), A(1), &info));
++}
++
++static void t_FSOpenFork(uint32_t *args, struct hres *r)
++{
++	if (!A(4)) { RET(paramErr); return; }
++	// The host uses a four-byte fork reference. The guest output is two bytes.
++	FSIORefNum fork;
++	OSStatus status = FSOpenFork(G2H(A(0)), A(1), G2H(A(2)), (SInt8)A(3), &fork);
++	if (status == noErr && (fork < INT16_MIN || fork > INT16_MAX)) {
++		FSCloseFork(fork);
++		status = tmfoErr;
++	}
++	if (status == noErr) {
++		int16_t guest = (int16_t)fork;
++		memcpy(G2H(A(4)), &guest, sizeof guest);
++	}
++	RET(status);
++}
++
++// The i386 permission record ends with a four-byte FSFileSecurityRef.
++enum { guest_catalog_size = offsetof(FSCatalogInfo, permissions) + 16 +
++	sizeof(FSCatalogInfo) - offsetof(FSCatalogInfo, finderInfo) };
++
++static void pack_catalog_info(unsigned char *guest, const FSCatalogInfo *host, FSCatalogInfoBitmap fields)
++{
++	const size_t permissions = offsetof(FSCatalogInfo, permissions);
++	const size_t tail = offsetof(FSCatalogInfo, finderInfo);
++	g32 security = fields & kFSCatInfoFSFileSecurityRef ? hobj_wrap(host->permissions.fileSec) : 0;
++	memcpy(guest, host, permissions + 12);
++	memcpy(guest + permissions + 12, &security, sizeof security);
++	memcpy(guest + permissions + 16, (const unsigned char *)host + tail, sizeof *host - tail);
++}
++
+ static void t_FSGetCatalogInfo(uint32_t *args, struct hres *r)
+ {
+ 	FSCatalogInfo info = {0};
+@@ -884,17 +1193,40 @@ static void t_FSGetCatalogInfo(uint32_t *args, struct hres *r)
+ 	OSStatus status = FSGetCatalogInfo(ref, A(1), A(2) ? &info : NULL,
+ 		G2H(A(3)), NULL, G2H(A(5)));
+ 	if (status == noErr && A(4)) status = encode_process_spec(ref, A(4));
+-	if (status == noErr && A(2)) {
+-		// The packed i386 record has a 16-byte permission field, with
+-		// a 32-bit FSFileSecurityRef in its last word.
+-		unsigned char *out = G2H(A(2));
+-		const size_t permissions = offsetof(FSCatalogInfo, permissions);
+-		const size_t tail = offsetof(FSCatalogInfo, finderInfo);
+-		g32 security = A(1) & kFSCatInfoFSFileSecurityRef ? hobj_wrap(info.permissions.fileSec) : 0;
+-		memcpy(out, &info, permissions + 12);
+-		memcpy(out + permissions + 12, &security, sizeof security);
+-		memcpy(out + permissions + 16, (const unsigned char *)&info + tail, sizeof info - tail);
++	if (status == noErr && A(2)) pack_catalog_info(G2H(A(2)), &info, A(1));
++	RET(status);
++}
++
++static void t_FSGetCatalogInfoBulk(uint32_t *args, struct hres *r)
++{
++	uint32_t maximum = A(1);
++	if (maximum > UINT32_MAX / guest_catalog_size) { RET(paramErr); return; }
++
++	FSCatalogInfo *catalog = A(5) && maximum ? calloc(maximum, sizeof *catalog) : NULL;
++	FSRef *temporary = A(7) && !A(6) && maximum ? calloc(maximum, sizeof *temporary) : NULL;
++	if (maximum && ((A(5) && !catalog) || (A(7) && !A(6) && !temporary))) {
++		free(catalog);
++		free(temporary);
++		RET(memFullErr);
++		return;
+ 	}
++
++	FSRef *refs = A(6) ? G2H(A(6)) : temporary;
++	ItemCount count = 0;
++	OSStatus status = FSGetCatalogInfoBulk(hobj_unwrap(A(0)), maximum, &count,
++		G2H(A(3)), A(4), catalog, refs, NULL, G2H(A(8)));
++	if (A(2)) U32(A(2)) = (uint32_t)count;
++	for (ItemCount i = 0; i < count; i++) {
++		if (catalog) pack_catalog_info((unsigned char *)G2H(A(5)) + i * guest_catalog_size,
++			&catalog[i], A(4));
++		if (A(7)) {
++			// FSSpec is packed as a volume, parent ID and Str63.
++			OSStatus spec_status = encode_process_spec(&refs[i], A(7) + 70 * (g32)i);
++			if (spec_status && status == noErr) status = spec_status;
++		}
++	}
++	free(catalog);
++	free(temporary);
+ 	RET(status);
+ }
+ 
+@@ -966,17 +1298,23 @@ static int w_SameProcess(const ProcessSerialNumber *a, const ProcessSerialNumber
+ static CFDictionaryRef w_ProcessInformationCopyDictionary(const ProcessSerialNumber *p, uint32_t m) { return ProcessInformationCopyDictionary(p, m); }
+ static int w_SetEventParameter(EventRef e, uint32_t name, uint32_t type, uint32_t size, const void *data)
+ {
+-	if (type == typeHIObjectRef || type == typeVoidPtr) {
++	if (event_parameter_is_object(type) || type == typeVoidPtr) {
+ 		if (size != sizeof(g32) || !data) return paramErr;
+ 		g32 address;
+ 		memcpy(&address, data, sizeof address);
+-		void *pointer = type == typeHIObjectRef ? hobj_unwrap(address) : G2H(address);
++		void *pointer = event_parameter_is_object(type) ? hobj_unwrap(address) : G2H(address);
+ 		return SetEventParameter(e, name, type, sizeof pointer, &pointer);
+ 	}
+ 	return SetEventParameter(e, name, type, size, data);
+ }
+ 
++static void w_DebugStr(const unsigned char *message)
++{
++	if (message) fprintf(stderr, "[mac32] Carbon DebugStr: %.*s\n", message[0], message + 1);
++}
++
+ static struct hfn legacy_fns[] = {
++	G("_DebugStr", w_DebugStr, "v:p"),
+ 	R("_tcgetattr", t_tcgetattr), R("_tcsetattr", t_tcsetattr),
+ 	R("_fstatvfs", t_fstatvfs), R("_statvfs", t_statvfs),
+ 	R("_NewEventHandlerUPP", t_upp_identity), R("_DisposeEventHandlerUPP", t_nothing),
+@@ -995,8 +1333,57 @@ static struct hfn legacy_fns[] = {
+ 	G("_AddEventTypesToHandler", AddEventTypesToHandler, "i:oup"),
+ 	G("_RemoveEventTypesFromHandler", RemoveEventTypesFromHandler, "i:oup"),
+ 	G("_InstallEventLoopTimer", w_InstallEventLoopTimer, "i:odduuO"),
++	G("_GetCurrentEventLoop", GetCurrentEventLoop, "o:"),
+ 	G("_RunCurrentEventLoop", RunCurrentEventLoop, "i:d"),
+-	R("_FSGetCatalogInfo", t_FSGetCatalogInfo),
++	G("_ReceiveNextEvent", w_ReceiveNextEvent, "i:updBO"),
++	G("_RunApplicationEventLoop", w_RunApplicationEventLoop, "v:"),
++	G("_QuitApplicationEventLoop", w_QuitApplicationEventLoop, "v:"),
++	G("_NewTSMDocument", w_NewTSMDocument, "i:ipOi"),
++	G("_ActivateTSMDocument", w_ActivateTSMDocument, "i:o"),
++	G("_DeleteTSMDocument", w_DeleteTSMDocument, "i:o"),
++	G("_FixTSMDocument", w_FixTSMDocument, "i:o"),
++	G("_UseInputWindow", w_UseInputWindow, "i:oi"),
++	G("_GetUserFocusEventTarget", GetUserFocusEventTarget, "o:"),
++	G("_AcquireRootMenu", AcquireRootMenu, "o:"),
++	G("_CreateNewMenu", CreateNewMenu, "i:iuO"),
++	G("_AppendMenuItemTextWithCFString", AppendMenuItemTextWithCFString, "i:oouup"),
++	G("_CountMenuItems", CountMenuItems, "u:o"),
++	G("_ChangeMenuItemAttributes", ChangeMenuItemAttributes, "i:ouuu"),
++	G("_CopyMenuItemTextAsCFString", CopyMenuItemTextAsCFString, "i:ouO"),
++	G("_SetMenuItemHierarchicalMenu", SetMenuItemHierarchicalMenu, "i:ouo"),
++	G("_InsertMenuItemTextWithCFString", InsertMenuItemTextWithCFString, "i:oouuu"),
++	G("_DeleteMenuItem", DeleteMenuItem, "v:ou"),
++	G("_DeleteMenuItems", DeleteMenuItems, "i:ouu"),
++	G("_DisableMenuItem", DisableMenuItem, "v:ou"),
++	G("_EnableMenuItem", EnableMenuItem, "v:ou"),
++	G("_GetIndMenuItemWithCommandID", GetIndMenuItemWithCommandID, "i:ouuOp"),
++	G("_GetMenuItemCommandID", w_GetMenuItemCommandID, "i:oup"),
++	G("_GetMenuItemProperty", GetMenuItemProperty, "i:ouuuuWp"),
++	G("_SetMenuItemCommandID", w_SetMenuItemCommandID, "i:ouu"),
++	G("_SetMenuItemCommandKey", SetMenuItemCommandKey, "i:ouBu"),
++	G("_SetMenuItemModifiers", w_SetMenuItemModifiers, "i:ouu"),
++	G("_SetMenuItemTextWithCFString", SetMenuItemTextWithCFString, "i:ouo"),
++	G("_SetItemMark", SetItemMark, "v:oui"),
++	G("_CopyMenuTitleAsCFString", CopyMenuTitleAsCFString, "i:oO"),
++	G("_DisableMenuCommand", DisableMenuCommand, "v:ou"),
++	G("_HIMenuSetFont", HIMenuSetFont, "i:ouo"),
++	G("_SetMenuTitleWithCFString", SetMenuTitleWithCFString, "i:oo"),
++	G("_HMGetHelpMenu", w_HMGetHelpMenu, "i:Op"),
++	G("_EnableMenuCommand", w_EnableMenuCommand, "v:ou"),
++	R("_GetStandardAlertDefaultParams", t_GetStandardAlertDefaultParams),
++	R("_CreateStandardAlert", t_CreateStandardAlert),
++	G("_RunStandardAlert", w_RunStandardAlert, "i:oup"),
++	G("_MPProcessors", w_MPProcessors, "u:"),
++	G("_CFPropertyListCreateWithStream", CFPropertyListCreateWithStream, "o:ooiuWO"),
++	R("_PBMakeFSRefSync", t_PBMakeFSRefSync),
++	R("_FSCreateFileUnicode", t_FSCreateFileUnicode),
++	R("_FSGetCatalogInfo", t_FSGetCatalogInfo), R("_FSGetCatalogInfoBulk", t_FSGetCatalogInfoBulk), R("_FSSetCatalogInfo", t_FSSetCatalogInfo),
++	R("_FSOpenFork", t_FSOpenFork),
++	G("_FSDeleteObject", FSDeleteObject, "i:p"), G("_FSFlushFork", FSFlushFork, "i:i"),
++	G("_FSMakeFSRefUnicode", FSMakeFSRefUnicode, "i:pupup"),
++	G("_FSRenameUnicode", FSRenameUnicode, "i:pupup"),
++	G("_FSSetForkSize", FSSetForkSize, "i:iul"),
++	G("_FSWriteFork", FSWriteFork, "i:iulupW"),
+ 	R("_GetProcessInformation", t_GetProcessInformation),
+ 	G("_UCConvertCFAbsoluteTimeToLongDateTime", UCConvertCFAbsoluteTimeToLongDateTime, "i:dp"),
+ 	G("_UCConvertLongDateTimeToCFAbsoluteTime", UCConvertLongDateTimeToCFAbsoluteTime, "i:lp"),
+@@ -1043,6 +1430,7 @@ static struct hfn legacy_fns[] = {
+ 	G("__dyld_image_count", w_dyld_image_count, "u:"), R("__dyld_get_image_name", t_dyld_get_image_name),
+ 	G("__dyld_get_image_header", w_dyld_get_image_header, "u:u"),
+ 	G("__dyld_get_image_vmaddr_slide", w_dyld_get_image_vmaddr_slide, "i:u"),
++	G("__dyld_bind_fully_image_containing_address", macho_bind_fully_image, "b:u"),
+ 	G("_getsectdatafromheader", w_getsectdatafromheader, "u:uppp"),
+ 	G("_getsectdata", w_getsectdata, "u:ppp"),
+ 	G("_getsegbyname", macho_main_segment, "u:p"),
+diff --git a/src/legacy_crypto.c b/src/legacy_crypto.c
+index bcb2141..3280de8 100644
+--- a/src/legacy_crypto.c
++++ b/src/legacy_crypto.c
+@@ -196,4 +196,62 @@ static struct hfn crypto_entries[] = {
+ 	G("_RIPEMD160_Final", w_RIPEMD160_Final, "i:pp"),
+ };
+ 
+-void thunks_legacy_crypto_init(void) { REGISTER(crypto_entries); }
++// Some games use opaque SSL and PKCS#12 handles through the old APIs.
++static void *(*native_d2i_pkcs12_bio)(void *, void **);
++
++static void t_d2i_pkcs12_bio(uint32_t *args, struct hres *r)
++{
++	g32 *guest = A(1) ? G2H(A(1)) : NULL;
++	void *input = guest ? hobj_unwrap(*guest) : NULL;
++	void *value = native_d2i_pkcs12_bio(hobj_unwrap(A(0)), guest ? &input : NULL);
++	if (guest) *guest = hobj_wrap(input);
++	RET(hobj_wrap(value));
++}
++
++static struct hfn tls_entries[] = {
++	G("_BIO_free", NULL, "i:o"),
++	G("_BIO_new_mem_buf", NULL, "o:pi"),
++	G("_ERR_get_error_line", NULL, "u:Qp"),
++	G("_OPENSSL_add_all_algorithms_noconf", NULL, "v:"),
++	G("_PKCS12_free", NULL, "v:o"),
++	G("_PKCS12_parse", NULL, "i:opOOO"),
++	R("_d2i_PKCS12_bio", t_d2i_pkcs12_bio),
++	G("_SSL_CTX_free", NULL, "v:o"),
++	G("_SSL_CTX_new", NULL, "o:o"),
++	G("_SSL_connect", NULL, "i:o"),
++	G("_SSL_free", NULL, "v:o"),
++	G("_SSL_get_error", NULL, "i:oi"),
++	G("_SSL_library_init", NULL, "i:"),
++	G("_SSL_load_error_strings", NULL, "v:"),
++	G("_SSL_new", NULL, "o:o"),
++	G("_SSL_read", NULL, "i:opi"),
++	G("_SSL_set_connect_state", NULL, "v:o"),
++	G("_SSL_set_fd", NULL, "i:oi"),
++	G("_SSL_shutdown", NULL, "i:o"),
++	G("_SSL_use_PrivateKey", NULL, "i:oo"),
++	G("_SSL_use_certificate", NULL, "i:oo"),
++	G("_SSL_write", NULL, "i:opi"),
++	G("_SSLv23_client_method", NULL, "o:"),
++};
++
++static void register_tls(void)
++{
++	void *library = dlopen("/usr/lib/libssl.46.dylib", RTLD_LAZY | RTLD_LOCAL);
++	if (!library) library = dlopen("/usr/lib/libssl.44.dylib", RTLD_LAZY | RTLD_LOCAL);
++	if (!library) return;
++
++	for (size_t i = 0; i < sizeof tls_entries / sizeof tls_entries[0]; i++) {
++		struct hfn *entry = &tls_entries[i];
++		void *symbol = dlsym(library, entry->name + 1);
++		if (!symbol) continue;
++		if (entry->kind == 'R') native_d2i_pkcs12_bio = symbol;
++		else entry->fn = symbol;
++		thunk_register(entry, 1);
++	}
++}
++
++void thunks_legacy_crypto_init(void)
++{
++	REGISTER(crypto_entries);
++	register_tls();
++}
+diff --git a/src/libc.c b/src/libc.c
+index 60dce14..8b73161 100644
+--- a/src/libc.c
++++ b/src/libc.c
+@@ -4,6 +4,7 @@
+ #include <strings.h>
+ #include <wchar.h>
+ #include <ctype.h>
++#include <cpuid.h>
+ #include <unistd.h>
+ #include <time.h>
+ #include <signal.h>
+@@ -12,6 +13,9 @@
+ #include <sys/sysctl.h>
+ #include <mach/mach_time.h>
+ #include <os/lock.h>
++#include <unicode/uchar.h>
++
++extern void u_init(UErrorCode *status);
+ 
+ // ---- guest FILE ----------------------------------------------------------
+ // i386 FILE is 88 bytes. Inline getc/putc macros read _r/_w; keeping those 0
+@@ -101,6 +105,8 @@ static void t_fseek(uint32_t *args, struct hres *r) { RET(fseek(gfile_host(A(0))
+ static void t_fseeko(uint32_t *args, struct hres *r) { RET(fseeko(gfile_host(A(0)), (off_t)(A(1) | (uint64_t)A(2) << 32), (int)A(3))); }
+ static void t_ftell(uint32_t *args, struct hres *r) { RET(ftell(gfile_host(A(0)))); }
+ static void t_ftello(uint32_t *args, struct hres *r) { RET64(ftello(gfile_host(A(0)))); }
++static void t_fgetpos(uint32_t *args, struct hres *r) { RET(fgetpos(gfile_host(A(0)), G2H(A(1)))); }
++static void t_fsetpos(uint32_t *args, struct hres *r) { RET(fsetpos(gfile_host(A(0)), G2H(A(1)))); }
+ static void t_feof(uint32_t *args, struct hres *r) { RET(feof(gfile_host(A(0)))); }
+ static void t_ferror(uint32_t *args, struct hres *r) { RET(ferror(gfile_host(A(0)))); }
+ static void t_fileno(uint32_t *args, struct hres *r) { RET(fileno(gfile_host(A(0)))); }
+@@ -230,6 +236,14 @@ static void t_exit(uint32_t *args, struct hres *r);	// in cxx.c via atexit list
+ void run_guest_atexit(void);
+ extern void dirt3_adaptive_triggers_shutdown(void);
+ static void t_exit(uint32_t *args, struct hres *r) { (void)r; run_guest_atexit(); fflush(NULL); exit((int)A(0)); }
++// Classic Carbon applications finish through ExitToShell after cleanup.
++static void t_exit_to_shell(uint32_t *args, struct hres *r)
++{
++	(void)args;
++	uint32_t status = 0;
++	t_exit(&status, r);
++}
++
+ static void t__exit(uint32_t *args, struct hres *r)
+ {
+ 	(void)r;
+@@ -370,6 +384,16 @@ static void t_sysctl(uint32_t *args, struct hres *r)
+ 	if (glen) *glen = (uint32_t)len;
+ 	RET(rc);
+ }
++static uint32_t x86_l2_associativity(void)
++{
++	unsigned eax, ebx, ecx, edx;
++	for (unsigned i = 0; __get_cpuid_count(4, i, &eax, &ebx, &ecx, &edx); i++) {
++		if (!(eax & 0x1f)) break;
++		if (((eax >> 5) & 7) == 2) return (ebx >> 22) + 1;
++	}
++	return 0;
++}
++
+ static void t_sysctlbyname(uint32_t *args, struct hres *r)
+ {
+ 	uint32_t *glen = G2H(A(2));
+@@ -386,6 +410,21 @@ static void t_sysctlbyname(uint32_t *args, struct hres *r)
+ 		return;
+ 	}
+ 	rc = sysctlbyname(nm, A(1) ? G2H(A(1)) : NULL, glen ? &len : NULL, A(3) ? G2H(A(3)) : NULL, A(4));
++	// Rosetta exposes this cache geometry through CPUID without the old
++	// Intel-only sysctl. Report the same virtual x86 geometry to the guest.
++	if (rc == -1 && errno == ENOENT && glen && !A(3) && !A(4) &&
++	    !strcmp(nm, "machdep.cpu.cache.L2_associativity")) {
++		uint32_t ways = x86_l2_associativity();
++		if (ways) {
++			if (!A(1) || *glen >= sizeof ways) {
++				if (A(1)) memcpy(G2H(A(1)), &ways, sizeof ways);
++				rc = 0;
++			} else {
++				errno = ENOMEM;
++			}
++			len = sizeof ways;
++		}
++	}
+ 	if (glen) *glen = (uint32_t)len;
+ 	RET(rc);
+ }
+@@ -402,6 +441,7 @@ static g32 dlerr_g;
+ #define SYS_HANDLE 16
+ #define STEAM_HANDLE 32	// steamclient.dylib -> Steam bridge (steam.c)
+ g32 steamclient_sym(const char *name);
++g32 steamclient_default_sym(const char *name);
+ static int is_system_path(const char *p)
+ {
+ 	return p && (!strncmp(p, "/System/", 8) || !strncmp(p, "/usr/lib/", 9));
+@@ -441,6 +481,7 @@ static void t_dlsym(uint32_t *args, struct hres *r)
+ 		}
+ 		a = macho_dlsym(handles[h / 16], nm);
+ 	}
++	if (!a && h == 0xfffffffe) a = steamclient_default_sym(nm + 1);
+ 	if (!a) snprintf(dlerr, sizeof dlerr, "dlsym: symbol %s not found", nm + 1);
+ 	RET(a);
+ }
+@@ -545,6 +586,46 @@ static void t_qsort(uint32_t *args, struct hres *r)
+ 	}
+ 	free(tmp);
+ }
++static void t_mergesort(uint32_t *args, struct hres *r)
++{
++	g32 base = A(0), compare = A(3);
++	uint32_t count = A(1), size = A(2);
++	if (size < 2 || count > UINT32_MAX / size) {
++		errno = EINVAL;
++		RET(-1);
++		return;
++	}
++	if (count < 2) { RET(0); return; }
++
++	uint32_t bytes = count * size;
++	g32 scratch = gmalloc(bytes);
++	if (!scratch) { errno = ENOMEM; RET(-1); return; }
++	g32 source = base, output = scratch;
++	for (uint64_t width = 1; width < count; width *= 2) {
++		for (uint64_t start = 0; start < count; start += 2 * width) {
++			uint64_t middle = start + width < count ? start + width : count;
++			uint64_t end = middle + width < count ? middle + width : count;
++			uint64_t left = start, right = middle;
++			for (uint64_t i = start; i < end; i++) {
++				g32 item;
++				if (left < middle && (right == end ||
++				    (int32_t)gcall(compare, 2, source + (g32)(left * size),
++						   source + (g32)(right * size)) <= 0))
++					item = source + (g32)(left++ * size);
++				else
++					item = source + (g32)(right++ * size);
++				memcpy(G2H(output + (g32)(i * size)), G2H(item), size);
++			}
++		}
++		g32 previous = source;
++		source = output;
++		output = previous;
++	}
++	if (source != base) memcpy(G2H(base), G2H(source), bytes);
++	gfree(scratch);
++	RET(0);
++}
++
+ static void t_bsearch(uint32_t *args, struct hres *r)
+ {
+ 	g32 key = A(0), base = A(1), cmp = A(4);
+@@ -620,6 +701,8 @@ static struct hfn libc[] = {
+ 	G("___tolower", w_tolower, "i:i"),
+ 	G("___toupper", w_toupper, "i:i"),
+ 	G("_tolower", w_tolower, "i:i"),
++	G("_u_init", u_init, "v:p"), G("_u_errorName", u_errorName, "S:i"),
++	G("_u_tolower", u_tolower, "i:i"), G("_u_toupper", u_toupper, "i:i"),
+ 	G("_toupper", w_toupper, "i:i"),
+ 	G("_wcslen", wcslen, "u:p"),
+ 	G("_wcscmp", wcscmp, "i:pp"),
+@@ -631,6 +714,7 @@ static struct hfn libc[] = {
+ 	R("_fputs", t_fputs), R("_fgets", t_fgets), R("_fread", t_fread), R("_fwrite", t_fwrite),
+ 	R("_fflush", t_fflush), R("_fseek", t_fseek), R("_fseeko", t_fseeko), R("_ftell", t_ftell),
+ 	R("_ftello", t_ftello), R("_feof", t_feof), R("_ferror", t_ferror), R("_fileno", t_fileno),
++	R("_fgetpos", t_fgetpos), R("_fsetpos", t_fsetpos),
+ 	R("_rewind", t_rewind), R("_setvbuf", t_setvbuf), R("___srget", t_srget), R("___swbuf", t_swbuf),
+ 	R("_ungetc", t_ungetc),
+ 	R("_printf", t_printf), R("_vprintf", t_vprintf), R("_fprintf", t_fprintf), R("_vfprintf", t_vfprintf),
+@@ -664,10 +748,10 @@ static struct hfn libc[] = {
+ 	G("_srandom", srandom, "v:u"),
+ 	G("_arc4random", arc4random, "u:"),
+ 	G("_getpagesize", getpagesize, "i:"),
+-	R("_exit", t_exit), R("__exit", t__exit), R("__Exit", t__exit), R("_abort", t_abort),
++	R("_exit", t_exit), R("_ExitToShell", t_exit_to_shell), R("__exit", t__exit), R("__Exit", t__exit), R("_abort", t_abort),
+ 	R("___stack_chk_fail", t_stack_chk_fail),
+ 	D("___stack_chk_guard", 4, init_stack_guard),
+-	R("_qsort", t_qsort), R("_bsearch", t_bsearch),
++	R("_qsort", t_qsort), R("_mergesort", t_mergesort), R("_bsearch", t_bsearch),
+ 	// time
+ 	R("_time", t_time), R("_gettimeofday", t_gettimeofday),
+ 	R("_gmtime", t_gmtime), R("_localtime", t_localtime),
+diff --git a/src/libc2.c b/src/libc2.c
+index 20d1582..62d1e78 100644
+--- a/src/libc2.c
++++ b/src/libc2.c
+@@ -12,6 +12,7 @@
+ #include <math.h>
+ #include <iconv.h>
+ #include <wchar.h>
++#include <wctype.h>
+ #include <ctype.h>
+ #include <runetype.h>
+ #include <signal.h>
+@@ -23,6 +24,9 @@
+ #include <dirent.h>
+ #include <limits.h>
+ #include <mach/mach.h>
++#include <mach/mach_vm.h>
++#include <mach-o/dyld.h>
++#include <CoreFoundation/CoreFoundation.h>
+ #include <servers/bootstrap.h>
+ 
+ // ---- scanf: rewrite the format for 32-bit sizes, pass guest pointers ------
+@@ -256,7 +260,54 @@ static char **host_strv(g32 v)
+ 	return h;
+ }
+ static void t_execvp(uint32_t *args, struct hres *r) { char **v = host_strv(A(1)); RET(execvp(G2H(A(0)), v)); free(v); }
+-static void t_execv(uint32_t *args, struct hres *r) { char **v = host_strv(A(1)); RET(execv(G2H(A(0)), v)); free(v); }
++static int exec_guest_binary(const char *path, char *const *argv)
++{
++	extern void *guest_main_cfbundle(void);
++	CFBundleRef bundle = guest_main_cfbundle();
++	CFStringRef identifier = bundle ? CFBundleGetIdentifier(bundle) : NULL;
++	if (!identifier || !CFEqual(identifier, CFSTR("com.aspyr.borderlandspresequel.steam")))
++		return execv(path, argv);
++
++	CFURLRef bundle_url = CFBundleCopyBundleURL(bundle);
++	char bundle_path[PATH_MAX], expected[PATH_MAX], target[PATH_MAX], helper[PATH_MAX];
++	Boolean have_bundle = bundle_url && CFURLGetFileSystemRepresentation(bundle_url, true,
++		(UInt8 *)bundle_path, sizeof bundle_path);
++	if (bundle_url) CFRelease(bundle_url);
++	int length = have_bundle ? snprintf(expected, sizeof expected,
++		"%s/Contents/MacOS/BorderlandsPreSequelsub", bundle_path) : -1;
++	if (length < 0 || (size_t)length >= sizeof expected || !realpath(path, target) || strcmp(target, expected))
++		return execv(path, argv);
++
++	uint32_t helper_size = sizeof helper;
++	if (_NSGetExecutablePath(helper, &helper_size)) { errno = ENAMETOOLONG; return -1; }
++	size_t count = 0;
++	while (argv && argv[count]) count++;
++	char **command = calloc(count + 6, sizeof *command);
++	if (!command) return -1;
++	size_t i = 0;
++	command[i++] = helper;
++	if (verbose) command[i++] = "-v";
++	extern int trace_calls;
++	if (trace_calls) command[i++] = "-t";
++	command[i++] = "--borderlands-game";
++	command[i++] = bundle_path;
++	for (size_t j = 1; j < count; j++) command[i++] = argv[j];
++	LOG("re-executing mac32 for Borderlands' original game executable\n");
++	int result = execv(helper, command);
++	int error = errno;
++	free(command);
++	errno = error;
++	return result;
++}
++
++static void t_execv(uint32_t *args, struct hres *r)
++{
++	char **argv = host_strv(A(1));
++	RET(exec_guest_binary(G2H(A(0)), argv));
++	int error = errno;
++	free(argv);
++	errno = error;
++}
+ static void t_execve(uint32_t *args, struct hres *r)
+ {
+ 	char **v = host_strv(A(1)), **e = host_strv(A(2));
+@@ -323,6 +374,28 @@ static void t_iconv_open(uint32_t *args, struct hres *r)
+ 	RET(-1);
+ }
+ static void t_iconv_close(uint32_t *args, struct hres *r) { RET(iconv_close(icv[A(0)])); icv[A(0)] = NULL; }
++static void t_iconvctl(uint32_t *args, struct hres *r)
++{
++	uint32_t descriptor = A(0);
++	if (descriptor >= sizeof icv / sizeof icv[0] || !icv[descriptor]) {
++		errno = EBADF;
++		RET(-1);
++		return;
++	}
++	int request = (int)A(1);
++	// Only scalar requests have the same data layout on both sides.
++	switch (request) {
++	case ICONV_TRIVIALP:
++	case ICONV_GET_TRANSLITERATE: case ICONV_SET_TRANSLITERATE:
++	case ICONV_GET_DISCARD_ILSEQ: case ICONV_SET_DISCARD_ILSEQ:
++		if (A(2)) { RET(iconvctl(icv[descriptor], request, G2H(A(2)))); return; }
++		break;
++	default:
++		break;
++	}
++	errno = EINVAL;
++	RET(-1);
++}
+ static void t_iconv(uint32_t *args, struct hres *r)
+ {
+ 	g32 *gin = A(1) ? G2H(A(1)) : NULL, *gout = A(3) ? G2H(A(3)) : NULL;
+@@ -363,6 +436,50 @@ static void t_strerror(uint32_t *args, struct hres *r)
+ 	if (e >= 0 && e < 200) { if (!errstr[e]) errstr[e] = gstrdup(strerror(e)); RET(errstr[e]); }
+ 	else RET(gstrdup(strerror(e)));
+ }
++static uint32_t w_wcslcpy(wchar_t *destination, const wchar_t *source, uint32_t capacity)
++{
++	size_t length = wcslen(source);
++	if (capacity) {
++		size_t copied = length < capacity ? length : capacity - 1;
++		wmemcpy(destination, source, copied);
++		destination[copied] = L'\0';
++	}
++	return (uint32_t)length;
++}
++
++static uint32_t w_wcslcat(wchar_t *destination, const wchar_t *source, uint32_t capacity)
++{
++	size_t existing = wcsnlen(destination, capacity);
++	if (existing == capacity) return (uint32_t)(existing + wcslen(source));
++	return (uint32_t)existing + w_wcslcpy(destination + existing, source, capacity - (uint32_t)existing);
++}
++
++static uint32_t w_wcstoul(const wchar_t *s, uint32_t endp, int base)
++{
++	const wchar_t *sign = s;
++	while (iswspace(*sign)) sign++;
++	int saved_errno = errno;
++	errno = 0;
++	wchar_t *end = (wchar_t *)s;
++	unsigned long value = wcstoul(s, &end, base);
++	if (endp) *(g32 *)G2H(endp) = H2G(end);
++	unsigned long magnitude = *sign == L'-' ? 0ul - value : value;
++	if (errno == ERANGE || magnitude > UINT32_MAX) {
++		errno = ERANGE;
++		return UINT32_MAX;
++	}
++	if (!errno) errno = saved_errno;
++	return (uint32_t)value;
++}
++
++static uint64_t w_wcstoull(const wchar_t *s, uint32_t endp, int base)
++{
++	wchar_t *end = (wchar_t *)s;
++	unsigned long long value = wcstoull(s, &end, base);
++	if (endp) *(g32 *)G2H(endp) = H2G(end);
++	return value;
++}
++
+ static int64_t w_wcstoll(const wchar_t *s, uint32_t endp, int base)
+ {
+ 	wchar_t *e;
+@@ -506,6 +623,62 @@ static int w_TIAssignIf64(int64_t *p, int64_t v, int64_t cmp)
+ 	return __atomic_compare_exchange_n(p, &cmp, v, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+ }
+ 
++static int w_task_set_exception_ports(mach_port_t task, exception_mask_t mask, mach_port_t port,
++				     exception_behavior_t behavior, thread_state_flavor_t flavor)
++{
++	if (task != mach_task_self()) return KERN_INVALID_ARGUMENT;
++	return task_set_exception_ports(task, mask, port, behavior, flavor);
++}
++
++static void t_mach_vm_region(uint32_t *args, struct hres *r)
++{
++	// Project the native map onto the address space available to i386 code.
++	// mac32's inaccessible reservation leaves space for later guest allocations.
++	struct __attribute__((packed, aligned(4))) guest_region {
++		int32_t protection, max_protection, inheritance, shared, reserved;
++		uint64_t offset;
++		int32_t behavior;
++		uint16_t user_wired_count, padding;
++	};
++	enum { guest_count = sizeof(struct guest_region) / sizeof(int32_t) };
++	mach_msg_type_number_t *count = G2H(A(5));
++	if (A(0) != mach_task_self() || A(3) != VM_REGION_BASIC_INFO_64 ||
++	    !A(1) || !A(2) || !A(4) || !count || !A(6) || *count < guest_count) {
++		RET(KERN_INVALID_ARGUMENT);
++		return;
++	}
++
++	mach_vm_address_t address;
++	memcpy(&address, G2H(A(1)), sizeof address);
++	while (address < LOW_END) {
++		mach_vm_size_t size = 0;
++		vm_region_basic_info_data_64_t info;
++		mach_msg_type_number_t native_count = VM_REGION_BASIC_INFO_COUNT_64;
++		mach_port_t object = MACH_PORT_NULL;
++		kern_return_t result = mach_vm_region(A(0), &address, &size, VM_REGION_BASIC_INFO_64,
++			(vm_region_info_t)&info, &native_count, &object);
++		if (result != KERN_SUCCESS) { RET(result); return; }
++		if (address < LOW_END && info.protection != VM_PROT_NONE && size) {
++			if (size > LOW_END - address) size = LOW_END - address;
++			struct guest_region guest = {
++				info.protection, info.max_protection, info.inheritance, info.shared, info.reserved,
++				info.offset, info.behavior, info.user_wired_count, 0,
++			};
++			memcpy(G2H(A(1)), &address, sizeof address);
++			memcpy(G2H(A(2)), &size, sizeof size);
++			memcpy(G2H(A(4)), &guest, sizeof guest);
++			*count = guest_count;
++			*(mach_port_t *)G2H(A(6)) = object;
++			RET(KERN_SUCCESS);
++			return;
++		}
++		if (MACH_PORT_VALID(object)) mach_port_deallocate(A(0), object);
++		if (address >= LOW_END || !size || size >= LOW_END - address) break;
++		address += size;
++	}
++	RET(KERN_INVALID_ADDRESS);
++}
++
+ static struct hfn libc2[] = {
+ 	R("_sscanf", t_sscanf), R("_vsscanf", t_vsscanf), R("_fscanf", t_fscanf),
+ 	R("_stat", t_stat), R("_lstat", t_lstat), R("_fstat", t_fstat),
+@@ -530,6 +703,7 @@ static struct hfn libc2[] = {
+ 	G("_system", system, "i:p"), R("_popen", t_popen), R("_pclose", t_pclose),
+ 	G("_wait", w_wait, "i:p"), G("_waitpid", w_waitpid, "i:ipi"),
+ 	R("_iconv_open", t_iconv_open), R("_iconv_close", t_iconv_close), R("_iconv", t_iconv),
++	R("_iconvctl", t_iconvctl), R("_libiconvctl", t_iconvctl),
+ 	R("_libiconv_open", t_iconv_open), R("_libiconv_close", t_iconv_close), R("_libiconv", t_iconv),
+ 	D("__DefaultRuneLocale", 52 + 3 * 1024 + 64, init_runelocale),
+ 	D("__CurrentRuneLocale", 4, init_currentrune),
+@@ -544,10 +718,12 @@ static struct hfn libc2[] = {
+ 	G("_rindex", rindex, "p:pi"), G("_index", index, "p:pi"),
+ 	R("_strerror_r", t_strerror_r), R("_strerror", t_strerror),
+ 	G("_strdup", gstrdup, "p:p"),
+-	G("_wcstol", w_wcstol, "i:ppi"), G("_wcstoll", w_wcstoll, "l:ppi"),
++	G("_wcslcpy", w_wcslcpy, "u:ppu"), G("_wcslcat", w_wcslcat, "u:ppu"), G("_wcstol", w_wcstol, "i:ppi"), G("_wcstoll", w_wcstoll, "l:ppi"),
++	G("_wcstoul", w_wcstoul, "u:ppi"), G("_wcstoull", w_wcstoull, "l:ppi"),
+ 	G("_fminf", fminf, "f:ff"), G("_fmaxf", fmaxf, "f:ff"), G("___isnanf", w_isnanf, "i:f"),
+ 	G("___isnand", w_isnand, "i:d"), G("___isinfd", w_isinfd, "i:d"),
+ 	G("___isinff", w_isinff, "i:f"), G("___signbitf", w_signbitf, "i:f"),
++	G("_mkdtemp", mkdtemp, "p:p"),
+ 	G("_getloadavg", getloadavg, "i:pi"), G("_wcscat", wcscat, "p:pp"), G("_wcsncmp", wcsncmp, "i:ppu"),
+ 	G("_wcschr", wcschr, "p:pi"), G("_wcsrchr", wcsrchr, "p:pi"), G("_wcsstr", wcsstr, "p:pp"),
+ 	G("_wcsncat", wcsncat, "p:ppu"), G("_wcscasecmp", wcscasecmp, "i:pp"), G("_wcsncasecmp", wcsncasecmp, "i:ppu"),
+@@ -562,11 +738,15 @@ static struct hfn libc2[] = {
+ 	// Mach / launchd: the game uses these for crash reporting and Steam IPC
+ 	D("_mach_task_self_", 4, init_task_self), D("_bootstrap_port", 4, init_bootstrap),
+ 	G("_task_info", w_task_info, "i:uipp"),
++	G("_task_get_exception_ports", task_get_exception_ports, "i:uuppppp"),
++	G("_task_set_exception_ports", w_task_set_exception_ports, "i:uuuii"),
++	R("_mach_vm_region", t_mach_vm_region),
+ 	// Mach IPC: port names and message headers are 32-bit in every process,
+ 	// so these pass straight through (libsteam_api finds Steam this way)
+ 	G("_bootstrap_look_up", bootstrap_look_up, "i:upp"),
+ 	G("_mach_msg", mach_msg, "i:piuuuuu"),
+ 	G("_mach_port_allocate", mach_port_allocate, "i:uup"),
++	G("_mach_port_insert_right", mach_port_insert_right, "i:uuui"),
+ 	G("_mach_port_deallocate", mach_port_deallocate, "i:uu"),
+ 	G("_ThreadInterlockedIncrement", w_TIIncrement, "i:p"), G("_ThreadInterlockedDecrement", w_TIDecrement, "i:p"),
+ 	G("_ThreadInterlockedExchange", w_TIExchange, "i:pi"), G("_ThreadInterlockedExchangeAdd", w_TIExchangeAdd, "i:pi"),
+@@ -587,7 +767,8 @@ static struct hfn libc2[] = {
+ 	G("_log2", log2, "d:d"), G("_floor", floor, "d:d"), G("_ceil", ceil, "d:d"), G("_fmod", fmod, "d:dd"),
+ 	G("_fabs", fabs, "d:d"), G("_round", round, "d:d"), G("_trunc", trunc, "d:d"), G("_hypot", hypot, "d:dd"),
+ 	G("_exp2", exp2, "d:d"), G("_sinh", sinh, "d:d"), G("_cosh", cosh, "d:d"), G("_tanh", tanh, "d:d"),
+-	G("_ldexp", w_ldexp, "d:di"), G("_frexp", w_frexp, "d:dp"), G("_modf", w_modf, "d:dp"),
++	G("_ldexp", w_ldexp, "d:di"), G("_ldexpf", ldexpf, "f:fi"),
++	G("_fmin", fmin, "d:dd"), G("___exp10f", __exp10f, "f:f"), G("_frexp", w_frexp, "d:dp"), G("_modf", w_modf, "d:dp"),
+ 	G("_sinf", sinf, "f:f"), G("_cosf", cosf, "f:f"), G("_tanf", tanf, "f:f"), G("_asinf", asinf, "f:f"),
+ 	G("_acosf", acosf, "f:f"), G("_atanf", atanf, "f:f"), G("_atan2f", atan2f, "f:ff"), G("_sqrtf", sqrtf, "f:f"),
+ 	G("_powf", powf, "f:ff"), G("_expf", expf, "f:f"), G("_logf", logf, "f:f"), G("_log10f", log10f, "f:f"),
+diff --git a/src/libc3.c b/src/libc3.c
+index 8afcad4..109c2f8 100644
+--- a/src/libc3.c
++++ b/src/libc3.c
+@@ -276,6 +276,20 @@ static void wide_format(g32 dst, uint32_t cap, g32 wfmt, const uint32_t *ap, str
+ 	free(f); free(s);
+ 	RET((uint32_t)wn < cap ? wn : -1);	// swprintf fails when the result does not fit
+ }
++static void t_wprintf(uint32_t *args, struct hres *r)
++{
++	char *format = w2u(G2H(A(0)));
++	int bytes;
++	char *output = gvformat(format, &args[1], &bytes);
++	int characters = 0;
++	for (int i = 0; i < bytes; i++)
++		if (((unsigned char)output[i] & 0xc0) != 0x80) characters++;
++	size_t written = fwrite(output, 1, (size_t)bytes, stdout);
++	free(output);
++	free(format);
++	RET(written == (size_t)bytes ? characters : -1);
++}
++
+ static void t_swprintf(uint32_t *args, struct hres *r) { wide_format(A(0), A(1), A(2), &args[3], r); }
+ static void t_vswprintf(uint32_t *args, struct hres *r) { wide_format(A(0), A(1), A(2), G2H(A(3)), r); }
+ static void t_swscanf(uint32_t *args, struct hres *r)
+@@ -664,7 +678,6 @@ static void t_curl_multi_info_read(uint32_t *args, struct hres *r)
+ }
+ 
+ static void t_curl_fail(uint32_t *args, struct hres *r) { (void)args; RET(2); }	// CURLE_FAILED_INIT
+-static void t_event_timeout(uint32_t *args, struct hres *r) { (void)args; RET(-9875); }	// eventLoopTimedOutErr
+ 
+ static struct hfn libc3[] = {
+ 	G("_dispatch_semaphore_create", w_dispatch_semaphore_create, "o:i"),
+@@ -685,12 +698,13 @@ static struct hfn libc3[] = {
+ 	R("_gethostbyname", t_gethostbyname), G("_gethostname", gethostname, "i:pu"),
+ 	R("_getpwuid", t_getpwuid), R("_getpwnam", t_getpwnam), R("_getpwnam_r", t_getpwnam_r), R("_getpwuid_r", t_getpwuid_r),
+ 	G("_setpwent", setpwent, "v:"), G("_endpwent", endpwent, "v:"),
++	G("_getdtablesize", getdtablesize, "i:"),
+ 	R("_getrusage", t_getrusage), R("_futimes", t_futimes), R("_ctime", t_ctime), R("_ctime_r", t_ctime_r), R("_mstats", t_mstats),
+ 	G("_tzset", tzset, "v:"), G("_setlocale", setlocale, "S:ip"),
+ 	G("_uuid_generate", uuid_generate, "v:p"), G("_flock", flock, "i:ii"),
+ 	G("_copyfile", w_copyfile, "i:pppu"), G("_atol", w_atol, "i:p"), G("_strtok", strtok, "p:pp"),
+ 	G("_wcstof", w_wcstof, "f:pp"),
+-	R("_swprintf", t_swprintf), R("_vswprintf", t_vswprintf), R("_swscanf", t_swscanf),
++	R("_wprintf", t_wprintf), R("_swprintf", t_swprintf), R("_vswprintf", t_vswprintf), R("_swscanf", t_swscanf),
+ 	R("_scandir", t_scandir), R("_alphasort", t_alphasort),
+ 	R("_scandir$INODE64", t_scandir64), R("_alphasort$INODE64", t_alphasort64),
+ 	R("__dyld_find_unwind_sections", t_dyld_find_unwind_sections),
+@@ -744,7 +758,7 @@ static struct hfn libc3[] = {
+ 	R("_InstallTimeTask", t_InstallTimeTask), R("_InstallXTimeTask", t_InstallTimeTask),
+ 	R("_InsTime", t_InstallTimeTask), R("_InsXTime", t_InstallTimeTask),
+ 	R("_PrimeTime", t_PrimeTime), R("_RemoveTimeTask", t_RemoveTimeTask), R("_RmvTime", t_RemoveTimeTask),
+-	R("_GetPort", t_noop0), R("_SetPort", t_noop0), R("_GetWindowPort", t_noop0), R("_GetWindowPortBounds", t_noop0),
++	R("_GetPort", t_noop0), R("_SetPort", t_noop0), R("_GetWindowPortBounds", t_noop0),
+ 	R("_LocalToGlobal", t_noop0), R("_GetDeviceList", t_noop0), R("_GetMainDevice", t_noop0), R("_GetNextDevice", t_noop0),
+ 	R("_clearerr", t_clearerr), R("_tmpfile", t_tmpfile), R("_tmpnam", t_tmpnam), R("_freopen", t_freopen),
+ 	G("_clock", w_clock, "u:"), G("_difftime", w_difftime, "d:ii"), G("_finite", w_finite, "i:d"),
+@@ -763,7 +777,6 @@ static struct hfn libc3[] = {
+ 	R("_curl_easy_init", t_noop0), R("_curl_easy_cleanup", t_noop0), R("_curl_easy_reset", t_noop0),
+ 	R("_curl_easy_setopt", t_curl_fail), R("_curl_easy_perform", t_curl_fail), R("_curl_easy_getinfo", t_curl_fail),
+ 	// Carbon event/window calls: the Cocoa launcher drives events, so report "no events"
+-	R("_ReceiveNextEvent", t_event_timeout),
+ 	R("_ConvertEventRefToEventRecord", t_noop0), R("_AEProcessAppleEvent", t_noop0),
+ 	R("_CollapseWindow", t_noop0), R("_SetUserFocusWindow", t_noop0),
+ 	R("_InvalWindowRect", t_noop0),
+diff --git a/src/mac32.h b/src/mac32.h
+index d9ffacd..476f281 100644
+--- a/src/mac32.h
++++ b/src/mac32.h
+@@ -48,6 +48,7 @@ typedef void (*rawfn)(uint32_t *args, struct hres *r);
+ 
+ void cpu_init(void);
+ void cpu_thread_init(uint32_t stack_size);	// give this host thread a guest stack
++g32 cpu_guest_stack_bounds(uint32_t *size);	// upper bound and size of the current guest stack
+ uint64_t gcall(g32 fn, int nargs, ...);
+ uint64_t cpu_tsd_get(void);				// host stack slot of t_call32; restore it after
+ void cpu_tsd_set(uint64_t v);				// a longjmp out of guest code			// call cdecl guest code, 32-bit args
+@@ -79,6 +80,7 @@ g32 macho_local_sym(struct image *img, const char *name);
+ const char *macho_path_of(struct image *img);
+ const uint8_t *macho_file_bytes(struct image *img, size_t *n);	// its i386 slice	// local symbols too
+ uint32_t macho_image_count(void);			// dyld's image list, main program first
++int macho_bind_fully_image(g32 address);
+ const char *macho_image_name(uint32_t i);
+ g32 macho_image_header(uint32_t i);
+ g32 macho_main_segment(const char *name);
+diff --git a/src/macho.c b/src/macho.c
+index bdbe8eb..8f849b2 100644
+--- a/src/macho.c
++++ b/src/macho.c
+@@ -154,6 +154,12 @@ static struct image *image_at(g32 a)
+ 	return NULL;
+ }
+ 
++// mac32 resolves lazy and non-lazy imports when loading a guest image.
++int macho_bind_fully_image(g32 address)
++{
++	return image_at(address) != NULL;
++}
++
+ // _dyld_find_unwind_sections for the guest's libunwind. i386 struct:
+ // {mh, dwarf_section, dwarf_section_length, compact_unwind_section, compact_unwind_section_length}
+ int macho_find_unwind(g32 addr, g32 out)
+@@ -553,6 +559,13 @@ static uint8_t *read_slice(const char *path, size_t *len)
+ 	return buf;
+ }
+ 
++// Some fixed-address executables reserve the null region under a custom
++// segment name. Leave an unbacked, inaccessible leading range unmapped.
++static int null_reservation(const struct segment_command *segment)
++{
++	return segment->vmaddr == 0 && segment->filesize == 0 && segment->initprot == VM_PROT_NONE;
++}
++
+ static struct image *load_file(const char *path)
+ {
+ 	char rp[PATH_MAX];
+@@ -579,7 +592,7 @@ static struct image *load_file(const char *path)
+ 			struct segment_command *sg = (void *)c;
+ 			if (img->nseg == MAXSEG) die("too many segments");
+ 			img->seg[img->nseg++] = sg;
+-			if (!strcmp(sg->segname, SEG_PAGEZERO) || !sg->vmsize) break;
++			if (null_reservation(sg) || !sg->vmsize) break;
+ 			if (sg->vmaddr < img->lo) img->lo = sg->vmaddr;
+ 			if (sg->vmaddr + sg->vmsize > img->hi) img->hi = sg->vmaddr + sg->vmsize;
+ 			break;
+@@ -659,7 +672,7 @@ static struct image *load_file(const char *path)
+ 
+ 	for (int i = 0; i < img->nseg; i++) {
+ 		struct segment_command *sg = img->seg[i];
+-		if (!strcmp(sg->segname, SEG_PAGEZERO) || !sg->vmsize) continue;
++		if (null_reservation(sg) || !sg->vmsize) continue;
+ 		int prot = PROT_READ;
+ 		if (sg->initprot & VM_PROT_WRITE) prot |= PROT_WRITE;
+ 		if (sg->initprot & VM_PROT_EXECUTE) prot |= PROT_EXEC;
+diff --git a/src/main.c b/src/main.c
+index 91fe9b1..9c3f403 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -169,9 +169,11 @@ static void *churn_thread(void *fn) { gcall((g32)(uintptr_t)fn, 1, 1); return NU
+ int main(int argc, char **argv)
+ {
+ 	int i = 1;
++	int borderlands_game = 0;
+ 	const char *t0 = NULL, *deps = NULL, *selftest = NULL;
+ 	for (; i < argc && argv[i][0] == '-'; i++) {
+ 		if (!strcmp(argv[i], "-v")) verbose = 1;
++		else if (!strcmp(argv[i], "--borderlands-game")) borderlands_game = 1;
+ 		else if (!strcmp(argv[i], "-t")) trace_calls = 1;
+ 		else if (!strcmp(argv[i], "-L") && i + 1 < argc) macho_add_search_dir(argv[++i]);
+ 		else if (!strcmp(argv[i], "--tier0-test") && i + 1 < argc) t0 = argv[++i];
+@@ -264,6 +266,13 @@ int main(int argc, char **argv)
+ 		extern void *guest_main_cfbundle(void);
+ 		CFBundleRef bundle = guest_main_cfbundle();
+ 		CFStringRef identifier = bundle ? CFBundleGetIdentifier(bundle) : NULL;
++		if (borderlands_game) {
++			if (!identifier || !CFEqual(identifier, CFSTR("com.aspyr.borderlandspresequel.steam")))
++				die("--borderlands-game requires the original Steam Mac bundle");
++			const char *path = argv[i];
++			int length = snprintf(exe, sizeof exe, "%s/Contents/MacOS/BorderlandsPreSequelsub", path);
++			if (length < 0 || (size_t)length >= sizeof exe) die("game bundle path is too long");
++		}
+ 		dirt3 = identifier && CFEqual(identifier, CFSTR("com.feralinteractive.dirt3"));
+ 		if (dirt3) {
+ 			char library[PATH_MAX];
+@@ -274,7 +283,7 @@ int main(int argc, char **argv)
+ 			}
+ 		}
+ 		argv[i] = exe;
+-	}
++	} else if (borderlands_game) die("--borderlands-game requires an app bundle");
+ 	char dir[PATH_MAX];
+ 	snprintf(dir, sizeof dir, "%s", argv[i]);
+ 	char *slash = strrchr(dir, '/');
+diff --git a/src/objc.m b/src/objc.m
+index 0f9f535..1fb3290 100644
+--- a/src/objc.m
++++ b/src/objc.m
+@@ -923,6 +923,33 @@ static int variadic_objects(id target, const char *sel, const uint32_t *ga, stru
+ extern int dirt3_version_patch_active(void);
+ extern int dirt3_set_serializing_web_display(int active);
+ 
++static bool borderlands_https_request(id target, const uint32_t *args, struct hres *r)
++{
++	if (object_getClass(target) != [NSURLConnection class]) return false;
++	id delegate = objc_unwrap(args[1]);
++	if (!delegate || strcmp(object_getClassName(delegate), "GBXHTTP_NSUrl")) return false;
++
++	NSURLRequest *request = objc_unwrap(args[0]);
++	NSURL *url = request.URL;
++	if (![url.scheme isEqualToString:@"http"] ||
++	    ![url.host.lowercaseString isEqualToString:@"cdn.services.gearboxsoftware.com"] ||
++	    url.port || url.user || url.password)
++		return false;
++
++	NSURLComponents *components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
++	components.scheme = @"https";
++	NSURL *secure_url = components.URL;
++	if (!secure_url) return false;
++
++	NSMutableURLRequest *secure_request = [request mutableCopy];
++	secure_request.URL = secure_url;
++	NSURLConnection *connection = [(NSURLConnection *)target initWithRequest:secure_request delegate:delegate];
++	[secure_request release];
++	r->rax = objc_wrap(connection);
++	LOG("Borderlands: started the Gearbox update request over HTTPS\n");
++	return true;
++}
++
+ static void msgsend(uint32_t *a, struct hres *r, int kind)
+ {
+ 	g32 sret = 0;
+@@ -1007,6 +1034,9 @@ static void msgsend(uint32_t *a, struct hres *r, int kind)
+ 		free(c);
+ 		return;
+ 	}
++	if (kind == K_NORMAL && !strcmp(sel, "initWithRequest:delegate:") &&
++	    borderlands_https_request(target, ga, r)) return;
++
+ 	// no autorelease pool here: returned objects belong to the guest's own pools
+ 	call_host(target, super_cls, sel_registerName(sel), sel, ga, r, sret);
+ 
+diff --git a/src/openal.c b/src/openal.c
+index fc2b778..d49bb0a 100644
+--- a/src/openal.c
++++ b/src/openal.c
+@@ -11,15 +11,19 @@ static struct hfn al[] = {
+ 	G("_alcGetContextsDevice", alcGetContextsDevice, "o:o"), G("_alcSuspendContext", alcSuspendContext, "v:o"),
+ 	G("_alcProcessContext", alcProcessContext, "v:o"), G("_alcGetError", alcGetError, "i:o"),
+ 	G("_alcGetIntegerv", alcGetIntegerv, "v:oiip"), G("_alcGetString", alcGetString, "S:oi"),
++	G("_alcIsExtensionPresent", alcIsExtensionPresent, "b:op"),
++	G("_alcGetEnumValue", alcGetEnumValue, "i:op"),
+ 	G("_alcCaptureOpenDevice", alcCaptureOpenDevice, "o:puii"), G("_alcCaptureCloseDevice", alcCaptureCloseDevice, "b:o"),
+ 	G("_alcCaptureStart", alcCaptureStart, "v:o"), G("_alcCaptureStop", alcCaptureStop, "v:o"),
+ 	G("_alcCaptureSamples", alcCaptureSamples, "v:opi"),
+ 	G("_alGetError", alGetError, "i:"), G("_alGetString", alGetString, "S:i"),
++	G("_alDistanceModel", alDistanceModel, "v:i"), G("_alGetFloat", alGetFloat, "f:i"),
+ 	G("_alGenBuffers", alGenBuffers, "v:ip"), G("_alDeleteBuffers", alDeleteBuffers, "v:ip"),
+ 	G("_alGenSources", alGenSources, "v:ip"), G("_alDeleteSources", alDeleteSources, "v:ip"),
+ 	G("_alBufferData", alBufferData, "v:uipii"),
+ 	G("_alGetSourcei", alGetSourcei, "v:uip"), G("_alSourcei", alSourcei, "v:uii"),
+ 	G("_alSourcef", alSourcef, "v:uif"), G("_alSource3f", alSource3f, "v:uifff"),
++	G("_alSourcefv", alSourcefv, "v:uip"), G("_alListenerfv", alListenerfv, "v:ip"),
+ 	G("_alListener3f", alListener3f, "v:ifff"), G("_alListenerf", alListenerf, "v:if"),
+ 	G("_alSourcePlay", alSourcePlay, "v:u"), G("_alSourceStop", alSourceStop, "v:u"),
+ 	G("_alSourcePause", alSourcePause, "v:u"),
+diff --git a/src/patches.c b/src/patches.c
+index 7163b4c..a2baa6b 100644
+--- a/src/patches.c
++++ b/src/patches.c
+@@ -7,10 +7,13 @@
+ // ---- the list: one entry per file in patches/ ----------------------------------
+ extern const struct guest_patch patch_source2024_vguimatsurface, patch_css2024_launcher;
+ extern const struct guest_patch patch_dirt3_2015_version;
++extern const struct guest_patch patch_grid2_version, patch_cmr_mono_gc;
+ static const struct guest_patch *const all[] = {
+ 	&patch_source2024_vguimatsurface,
+ 	&patch_css2024_launcher,
+ 	&patch_dirt3_2015_version,
++	&patch_grid2_version,
++	&patch_cmr_mono_gc,
+ };
+ 
+ int patch_jump(struct image *img, const char *fn, struct hfn *h)
+diff --git a/src/pthread.c b/src/pthread.c
+index fabcbeb..cb7ee76 100644
+--- a/src/pthread.c
++++ b/src/pthread.c
+@@ -19,10 +19,14 @@
+ #define SIG_MUTEX_INIT     0x32AAABA7
+ #define SIG_MUTEX_ERRCHK   0x32AAABA1
+ #define SIG_MUTEX_RECURSE  0x32AAABA2
++#define MUTEXATTR_HAS_CEILING 0x80000000u
++#define MUTEXATTR_PROTOCOL_SHIFT 16
++#define MUTEXATTR_PROTOCOL_MASK (0xffu << MUTEXATTR_PROTOCOL_SHIFT)
++#define MUTEXATTR_TYPE_MASK 0xffffu
+ 
+ static pthread_mutex_t create_lock = PTHREAD_MUTEX_INITIALIZER;
+ 
+-static pthread_mutex_t *host_mutex(g32 g, int type_if_new)
++static pthread_mutex_t *host_mutex(g32 g, const uint32_t *attrs)
+ {
+ 	uint32_t *w = G2H(g);
+ 	uint64_t hp;
+@@ -31,12 +35,16 @@ static pthread_mutex_t *host_mutex(g32 g, int type_if_new)
+ 	pthread_mutex_lock(&create_lock);
+ 	memcpy(&hp, &w[2], 8);
+ 	if (!(w[0] == OUR_MUTEX_SIG && hp)) {
+-		int type = type_if_new;
+-		if (type < 0) type = w[0] == SIG_MUTEX_RECURSE ? PTHREAD_MUTEX_RECURSIVE
+-			  : w[0] == SIG_MUTEX_ERRCHK ? PTHREAD_MUTEX_ERRORCHECK : PTHREAD_MUTEX_NORMAL;
++		int type = w[0] == SIG_MUTEX_RECURSE ? PTHREAD_MUTEX_RECURSIVE
++		       : w[0] == SIG_MUTEX_ERRCHK ? PTHREAD_MUTEX_ERRORCHECK : PTHREAD_MUTEX_NORMAL;
+ 		pthread_mutexattr_t a;
+ 		pthread_mutexattr_init(&a);
++		if (attrs) type = (int)(attrs[1] & MUTEXATTR_TYPE_MASK);
+ 		pthread_mutexattr_settype(&a, type);
++		if (attrs && (attrs[1] & MUTEXATTR_PROTOCOL_MASK))
++			pthread_mutexattr_setprotocol(&a, (int)((attrs[1] & MUTEXATTR_PROTOCOL_MASK) >> MUTEXATTR_PROTOCOL_SHIFT));
++		if (attrs && (attrs[1] & MUTEXATTR_HAS_CEILING))
++			pthread_mutexattr_setprioceiling(&a, (int)attrs[2]);
+ 		pthread_mutex_t *m = malloc(sizeof *m);
+ 		pthread_mutex_init(m, &a);
+ 		pthread_mutexattr_destroy(&a);
+@@ -52,10 +60,8 @@ static pthread_mutex_t *host_mutex(g32 g, int type_if_new)
+ static void t_mutex_init(uint32_t *args, struct hres *r)
+ {
+ 	uint32_t *w = G2H(A(0));
+-	int type = PTHREAD_MUTEX_NORMAL;
+-	if (A(1)) type = (int)((uint32_t *)G2H(A(1)))[1];
+ 	memset(w, 0, 44);
+-	host_mutex(A(0), type);
++	host_mutex(A(0), A(1) ? G2H(A(1)) : NULL);
+ 	RET(0);
+ }
+ static void t_mutex_destroy(uint32_t *args, struct hres *r)
+@@ -70,16 +76,54 @@ static void t_mutex_destroy(uint32_t *args, struct hres *r)
+ 	memset(w, 0, 44);
+ 	RET(0);
+ }
+-static void t_mutex_lock(uint32_t *args, struct hres *r) { RET(pthread_mutex_lock(host_mutex(A(0), -1))); }
+-static void t_mutex_trylock(uint32_t *args, struct hres *r) { RET(pthread_mutex_trylock(host_mutex(A(0), -1))); }
+-static void t_mutex_unlock(uint32_t *args, struct hres *r) { RET(pthread_mutex_unlock(host_mutex(A(0), -1))); }
++static void t_mutex_lock(uint32_t *args, struct hres *r) { RET(pthread_mutex_lock(host_mutex(A(0), NULL))); }
++static void t_mutex_trylock(uint32_t *args, struct hres *r) { RET(pthread_mutex_trylock(host_mutex(A(0), NULL))); }
++static void t_mutex_unlock(uint32_t *args, struct hres *r) { RET(pthread_mutex_unlock(host_mutex(A(0), NULL))); }
+ 
+-// mutexattr: [sig][type][pshared]
++// mutexattr: [sig][type and ceiling flag][ceiling]
+ static void t_mutexattr_init(uint32_t *args, struct hres *r) { uint32_t *w = G2H(A(0)); w[0] = 0x4d544154; w[1] = PTHREAD_MUTEX_NORMAL; w[2] = 0; RET(0); }
+ static void t_mutexattr_destroy(uint32_t *args, struct hres *r) { (void)args; RET(0); }
+-static void t_mutexattr_settype(uint32_t *args, struct hres *r) { ((uint32_t *)G2H(A(0)))[1] = A(1); RET(0); }
+-static void t_mutexattr_gettype(uint32_t *args, struct hres *r) { *(uint32_t *)G2H(A(1)) = ((uint32_t *)G2H(A(0)))[1]; RET(0); }
+-static void t_mutexattr_setpshared(uint32_t *args, struct hres *r) { ((uint32_t *)G2H(A(0)))[2] = A(1); RET(0); }
++static void t_mutexattr_settype(uint32_t *args, struct hres *r)
++{
++	uint32_t *attrs = G2H(A(0));
++	attrs[1] = (attrs[1] & ~MUTEXATTR_TYPE_MASK) | (A(1) & MUTEXATTR_TYPE_MASK);
++	RET(0);
++}
++static void t_mutexattr_gettype(uint32_t *args, struct hres *r)
++{
++	*(uint32_t *)G2H(A(1)) = ((uint32_t *)G2H(A(0)))[1] & MUTEXATTR_TYPE_MASK;
++	RET(0);
++}
++static void t_mutexattr_setpshared(uint32_t *args, struct hres *r) { (void)args; RET(0); }
++static void t_mutexattr_setprioceiling(uint32_t *args, struct hres *r)
++{
++	pthread_mutexattr_t native;
++	int status = pthread_mutexattr_init(&native);
++	if (!status) {
++		status = pthread_mutexattr_setprioceiling(&native, (int)A(1));
++		pthread_mutexattr_destroy(&native);
++	}
++	if (!status) {
++		uint32_t *attrs = G2H(A(0));
++		attrs[1] |= MUTEXATTR_HAS_CEILING;
++		attrs[2] = A(1);
++	}
++	RET(status);
++}
++static void t_mutexattr_setprotocol(uint32_t *args, struct hres *r)
++{
++	pthread_mutexattr_t native;
++	int status = pthread_mutexattr_init(&native);
++	if (!status) {
++		status = pthread_mutexattr_setprotocol(&native, (int)A(1));
++		pthread_mutexattr_destroy(&native);
++	}
++	if (!status) {
++		uint32_t *attrs = G2H(A(0));
++		attrs[1] = (attrs[1] & ~MUTEXATTR_PROTOCOL_MASK) | (A(1) << MUTEXATTR_PROTOCOL_SHIFT);
++	}
++	RET(status);
++}
+ 
+ static pthread_cond_t *host_cond(g32 g)
+ {
+@@ -156,7 +200,7 @@ static void t_cond_broadcast(uint32_t *args, struct hres *r) { RET(pthread_cond_
+ static void t_cond_wait(uint32_t *args, struct hres *r)
+ {
+ 	note_wait(args, 1);
+-	RET(pthread_cond_wait(host_cond(A(0)), host_mutex(A(1), -1)));
++	RET(pthread_cond_wait(host_cond(A(0)), host_mutex(A(1), NULL)));
+ 	note_wait(args, 0);
+ }
+ static void t_cond_timedwait(uint32_t *args, struct hres *r)
+@@ -164,7 +208,7 @@ static void t_cond_timedwait(uint32_t *args, struct hres *r)
+ 	int32_t *g = G2H(A(2));
+ 	struct timespec ts = { g[0], g[1] };
+ 	note_wait(args, 1);
+-	RET(pthread_cond_timedwait(host_cond(A(0)), host_mutex(A(1), -1), &ts));
++	RET(pthread_cond_timedwait(host_cond(A(0)), host_mutex(A(1), NULL), &ts));
+ 	note_wait(args, 0);
+ }
+ static void t_condattr_init(uint32_t *args, struct hres *r) { memset(G2H(A(0)), 0, 8); RET(0); }
+@@ -172,7 +216,7 @@ static void t_condattr_destroy(uint32_t *args, struct hres *r) { (void)args; RET
+ 
+ // ---- threads ---------------------------------------------------------------
+ // Guest pthread_t is a pointer to this 16-byte guest record.
+-struct gthread { uint64_t host; uint32_t retval; g32 fn; };	// fn: start routine, for logs
++struct gthread { _Atomic uint64_t host; uint32_t retval; g32 fn; };	// fn: start routine, for logs
+ static __thread g32 self_rec;
+ static __thread jmp_buf *exit_jb;
+ static __thread uint32_t exit_value;
+@@ -183,7 +227,11 @@ static g32 thread_record(pthread_t t)
+ 	((struct gthread *)G2H(g))->host = (uint64_t)(uintptr_t)t;
+ 	return g;
+ }
+-static pthread_t rec_host(g32 g) { return (pthread_t)(uintptr_t)((struct gthread *)G2H(g))->host; }
++static pthread_t rec_host(g32 g)
++{
++	if (g && g == self_rec) return pthread_self();
++	return (pthread_t)(uintptr_t)((struct gthread *)G2H(g))->host;
++}
+ 
+ struct start { g32 fn, arg, rec; uint32_t stack; dispatch_semaphore_t go; };
+ 
+@@ -195,6 +243,9 @@ static void *thread_main(void *p)
+ {
+ 	struct start s = *(struct start *)p;
+ 	free(p);
++	// The guest start routine can run before the creating host returns
++	// from pthread_create. Publish the same handle from either thread.
++	((struct gthread *)G2H(s.rec))->host = (uint64_t)(uintptr_t)pthread_self();
+ 	if (s.go) dispatch_semaphore_wait(s.go, DISPATCH_TIME_FOREVER);
+ 	cpu_thread_init(s.stack);
+ 	self_rec = s.rec;
+@@ -220,18 +271,86 @@ static void t_pthread_exit(uint32_t *args, struct hres *r)
+ 	exit(0);	// the main thread: the program is done
+ }
+ 
+-// attr: [sig][stacksize][detach][...]
++// The guest attribute object is 40 bytes. Scheduling hints are recorded
++// for guest callers while host worker threads inherit the host's policy.
+ #define ATTR_SIG 0x41545452
+-static void t_attr_init(uint32_t *args, struct hres *r) { uint32_t *w = G2H(A(0)); memset(w, 0, 40); w[0] = ATTR_SIG; w[1] = 512 << 10; w[2] = PTHREAD_CREATE_JOINABLE; RET(0); }
++struct guest_thread_attr {
++	uint32_t signature, stacksize, detach;
++	int32_t sched_policy, inherit_sched;
++	struct sched_param sched;
++};
++
++_Static_assert(sizeof(struct guest_thread_attr) <= 40, "i386 pthread_attr_t storage");
++_Static_assert(sizeof(struct sched_param) == 8, "Darwin sched_param layout");
++
++static void t_attr_init(uint32_t *args, struct hres *r)
++{
++	struct guest_thread_attr *attr = G2H(A(0));
++	memset(attr, 0, 40);
++	attr->signature = ATTR_SIG;
++	attr->stacksize = 512 << 10;
++	attr->detach = PTHREAD_CREATE_JOINABLE;
++	pthread_attr_t host;
++	pthread_attr_init(&host);
++	pthread_attr_getschedparam(&host, &attr->sched);
++	pthread_attr_getschedpolicy(&host, &attr->sched_policy);
++	pthread_attr_getinheritsched(&host, &attr->inherit_sched);
++	pthread_attr_destroy(&host);
++	RET(0);
++}
++
+ static void t_attr_destroy(uint32_t *args, struct hres *r) { (void)args; RET(0); }
+-static void t_attr_setstacksize(uint32_t *args, struct hres *r) { ((uint32_t *)G2H(A(0)))[1] = A(1); RET(0); }
+-static void t_attr_getstacksize(uint32_t *args, struct hres *r) { *(uint32_t *)G2H(A(1)) = ((uint32_t *)G2H(A(0)))[1]; RET(0); }
+-static void t_attr_setdetachstate(uint32_t *args, struct hres *r) { ((uint32_t *)G2H(A(0)))[2] = A(1); RET(0); }
++static void t_attr_setstacksize(uint32_t *args, struct hres *r) { ((struct guest_thread_attr *)G2H(A(0)))->stacksize = A(1); RET(0); }
++static void t_attr_getstacksize(uint32_t *args, struct hres *r) { *(uint32_t *)G2H(A(1)) = ((struct guest_thread_attr *)G2H(A(0)))->stacksize; RET(0); }
++static void t_attr_setdetachstate(uint32_t *args, struct hres *r) { ((struct guest_thread_attr *)G2H(A(0)))->detach = A(1); RET(0); }
++static void t_attr_getdetachstate(uint32_t *args, struct hres *r) { *(uint32_t *)G2H(A(1)) = ((struct guest_thread_attr *)G2H(A(0)))->detach; RET(0); }
++
++static void t_attr_setschedparam(uint32_t *args, struct hres *r)
++{
++	struct guest_thread_attr *attr = G2H(A(0));
++	memcpy(&attr->sched, G2H(A(1)), sizeof attr->sched);
++	RET(0);
++}
++
++static void t_attr_getschedparam(uint32_t *args, struct hres *r)
++{
++	const struct guest_thread_attr *attr = G2H(A(0));
++	memcpy(G2H(A(1)), &attr->sched, sizeof attr->sched);
++	RET(0);
++}
++
++static void t_attr_setschedpolicy(uint32_t *args, struct hres *r)
++{
++	((struct guest_thread_attr *)G2H(A(0)))->sched_policy = (int32_t)A(1);
++	RET(0);
++}
++
++static void t_attr_getschedpolicy(uint32_t *args, struct hres *r)
++{
++	*(int32_t *)G2H(A(1)) = ((struct guest_thread_attr *)G2H(A(0)))->sched_policy;
++	RET(0);
++}
++
++static void t_attr_setinheritsched(uint32_t *args, struct hres *r)
++{
++	((struct guest_thread_attr *)G2H(A(0)))->inherit_sched = (int32_t)A(1);
++	RET(0);
++}
++
++static void t_attr_getinheritsched(uint32_t *args, struct hres *r)
++{
++	*(int32_t *)G2H(A(1)) = ((struct guest_thread_attr *)G2H(A(0)))->inherit_sched;
++	RET(0);
++}
++
+ static void t_attr_noop(uint32_t *args, struct hres *r) { (void)args; RET(0); }
+ 
+ static void create_thread(uint32_t *args, struct hres *r, int suspended_start);
+ static void t_create(uint32_t *args, struct hres *r) { create_thread(args, r, 0); }
+ static void t_create_suspended(uint32_t *args, struct hres *r) { create_thread(args, r, 1); }
++kern_return_t cpu_guest_thread_suspend(mach_port_t port);
++kern_return_t cpu_guest_thread_state(mach_port_t port, int flavor, uint32_t *words, uint32_t *count);
++
+ static void t_thread_resume(uint32_t *args, struct hres *r)
+ {
+ 	if (getenv("MAC32_JOINLOG")) {
+@@ -260,8 +379,8 @@ static void create_thread(uint32_t *args, struct hres *r, int suspended_start)
+ 	uint32_t stack = 512 << 10;
+ 	int detach = PTHREAD_CREATE_JOINABLE;
+ 	if (A(1)) {
+-		uint32_t *a = G2H(A(1));
+-		if (a[0] == ATTR_SIG) { stack = a[1]; detach = (int)a[2]; }
++		const struct guest_thread_attr *attr = G2H(A(1));
++		if (attr->signature == ATTR_SIG) { stack = attr->stacksize; detach = (int)attr->detach; }
+ 	}
+ 	// host code (AppKit, the ObjC runtime) runs on this stack too, and it is
+ 	// deep: sizes chosen for 32-bit code alone overflow (VLC's interface thread)
+@@ -315,13 +434,35 @@ static void t_join(uint32_t *args, struct hres *r)
+ 	if (!rc && A(1)) *(g32 *)G2H(A(1)) = (g32)(uintptr_t)rv;
+ 	RET(rc);
+ }
+-static void t_detach(uint32_t *args, struct hres *r) { RET(pthread_detach(rec_host(A(0)))); }
++static void t_detach(uint32_t *args, struct hres *r)
++{
++	pthread_t host = rec_host(A(0));
++	int status = pthread_detach(host);
++	if (status) LOG("pthread_detach returned %d (guest %#x, self %#x, current host %d)\n",
++			status, A(0), self_rec, host == pthread_self());
++	RET(status);
++}
+ static void t_self(uint32_t *args, struct hres *r)
+ {
+ 	(void)args;
+ 	if (!self_rec) self_rec = thread_record(pthread_self());
+ 	RET(self_rec);
+ }
++static void t_get_stackaddr_np(uint32_t *args, struct hres *r)
++{
++	RET(A(0) && A(0) == self_rec ? cpu_guest_stack_bounds(NULL) : 0);
++}
++static void t_get_stacksize_np(uint32_t *args, struct hres *r)
++{
++	uint32_t size = 0;
++	if (A(0) && A(0) == self_rec) cpu_guest_stack_bounds(&size);
++	RET(size);
++}
++
++static int w_semaphore_timedwait(semaphore_t semaphore, unsigned seconds, int nanoseconds)
++{
++	return semaphore_timedwait(semaphore, (mach_timespec_t){seconds, nanoseconds});
++}
+ static void t_equal(uint32_t *args, struct hres *r) { RET(A(0) == A(1) || (A(0) && A(1) && rec_host(A(0)) == rec_host(A(1)))); }	// 0 = "no thread" (NSPR)
+ static void t_kill(uint32_t *args, struct hres *r) { RET(pthread_kill(rec_host(A(0)), (int)A(1))); }
+ static void t_getschedparam(uint32_t *args, struct hres *r)
+@@ -433,18 +574,30 @@ static struct hfn pth[] = {
+ 	R("_pthread_mutexattr_init", t_mutexattr_init), R("_pthread_mutexattr_destroy", t_mutexattr_destroy),
+ 	R("_pthread_mutexattr_settype", t_mutexattr_settype), R("_pthread_mutexattr_gettype", t_mutexattr_gettype),
+ 	R("_pthread_mutexattr_setpshared", t_mutexattr_setpshared),
++	R("_pthread_mutexattr_setprioceiling", t_mutexattr_setprioceiling),
++	R("_pthread_mutexattr_setprotocol", t_mutexattr_setprotocol),
+ 	R("_pthread_cond_init", t_cond_init), R("_pthread_cond_destroy", t_cond_destroy),
+ 	R("_pthread_cond_signal", t_cond_signal), R("_pthread_cond_broadcast", t_cond_broadcast),
+ 	R("_pthread_cond_wait", t_cond_wait), R("_pthread_cond_timedwait", t_cond_timedwait),
+ 	R("_pthread_condattr_init", t_condattr_init), R("_pthread_condattr_destroy", t_condattr_destroy),
+ 	R("_pthread_attr_init", t_attr_init), R("_pthread_attr_destroy", t_attr_destroy),
+ 	R("_pthread_attr_setstacksize", t_attr_setstacksize), R("_pthread_attr_getstacksize", t_attr_getstacksize),
+-	R("_pthread_attr_setdetachstate", t_attr_setdetachstate),
+-	R("_pthread_attr_setschedparam", t_attr_noop), R("_pthread_attr_setschedpolicy", t_attr_noop),
+-	R("_pthread_attr_setscope", t_attr_noop), R("_pthread_attr_setinheritsched", t_attr_noop),
++	R("_pthread_attr_setdetachstate", t_attr_setdetachstate), R("_pthread_attr_getdetachstate", t_attr_getdetachstate),
++	R("_pthread_attr_setschedparam", t_attr_setschedparam), R("_pthread_attr_getschedparam", t_attr_getschedparam),
++	R("_pthread_attr_setschedpolicy", t_attr_setschedpolicy), R("_pthread_attr_getschedpolicy", t_attr_getschedpolicy),
++	R("_pthread_attr_setscope", t_attr_noop),
++	R("_pthread_attr_setinheritsched", t_attr_setinheritsched), R("_pthread_attr_getinheritsched", t_attr_getinheritsched),
+ 	R("_pthread_create", t_create), R("_pthread_create_suspended_np", t_create_suspended),
++	G("_thread_suspend", cpu_guest_thread_suspend, "i:u"),
++	G("_thread_get_state", cpu_guest_thread_state, "i:uipp"),
+ 	R("_thread_resume", t_thread_resume), R("_thread_policy_set", t_thread_policy_set), R("_pthread_join", t_join), R("_pthread_detach", t_detach),
+ 	R("_pthread_self", t_self), R("_pthread_equal", t_equal), R("_pthread_kill", t_kill),
++	R("_pthread_get_stackaddr_np", t_get_stackaddr_np), R("_pthread_get_stacksize_np", t_get_stacksize_np),
++	G("_semaphore_create", semaphore_create, "i:upii"),
++	G("_semaphore_destroy", semaphore_destroy, "i:uu"),
++	G("_semaphore_signal", semaphore_signal, "i:u"),
++	G("_semaphore_wait", semaphore_wait, "i:u"),
++	G("_semaphore_timedwait", w_semaphore_timedwait, "i:uui"),
+ 	G("_pthread_main_np", pthread_main_np, "i:"),
+ 	R("_pthread_getname_np", t_getname_np), R("_pthread_threadid_np", t_threadid_np),
+ 	R("_pthread_getschedparam", t_getschedparam), R("_pthread_setschedparam", t_setschedparam),
+diff --git a/src/steam.c b/src/steam.c
+index 96e0f98..ae1f117 100644
+--- a/src/steam.c
++++ b/src/steam.c
+@@ -83,6 +83,91 @@ static const struct legacy legacy_ifaces[] = {
+ 		"GetServerReputation", "GetPublicIP", "HandleIncomingPacket", "GetNextOutgoingPacket",
+ 		"EnableHeartbeats", "SetHeartbeatInterval", "ForceHeartbeat", "AssociateWithClan",
+ 		"ComputeNewPlayerCompatibility", NULL } },
++	// Steamworks 1.23 (Valve Proton's archived headers, desktop builds).
++	{ "SteamUtils005", "SteamUtils010", {
++		"GetSecondsSinceAppActive", "GetSecondsSinceComputerActive", "GetConnectedUniverse",
++		"GetServerRealTime", "GetIPCountry", "GetImageSize", "GetImageRGBA", "GetCSERIPPort",
++		"GetCurrentBatteryPower", "GetAppID", "SetOverlayNotificationPosition", "IsAPICallCompleted",
++		"GetAPICallFailureReason", "GetAPICallResult", "RunFrame", "GetIPCCallCount",
++		"SetWarningMessageHook", "IsOverlayEnabled", "BOverlayNeedsPresent", "CheckFileSignature",
++		"ShowGamepadTextInput", "GetEnteredGamepadTextLength", "GetEnteredGamepadTextInput", NULL } },
++	// Steamworks 1.25 desktop layout. GetAppID still follows GetCSERIPPort.
++	{ "SteamUtils006", "SteamUtils010", {
++		"GetSecondsSinceAppActive", "GetSecondsSinceComputerActive", "GetConnectedUniverse",
++		"GetServerRealTime", "GetIPCountry", "GetImageSize", "GetImageRGBA", "GetCSERIPPort",
++		"GetCurrentBatteryPower", "GetAppID", "SetOverlayNotificationPosition", "IsAPICallCompleted",
++		"GetAPICallFailureReason", "GetAPICallResult", "RunFrame", "GetIPCCallCount",
++		"SetWarningMessageHook", "IsOverlayEnabled", "BOverlayNeedsPresent", "CheckFileSignature",
++		"ShowGamepadTextInput", "GetEnteredGamepadTextLength", "GetEnteredGamepadTextInput", "GetSteamUILanguage", NULL } },
++	{ "SteamFriends013", "SteamFriends017", {
++		"GetPersonaName", "SetPersonaName", "GetPersonaState", "GetFriendCount", "GetFriendByIndex",
++		"GetFriendRelationship", "GetFriendPersonaState", "GetFriendPersonaName", "GetFriendGamePlayed",
++		"GetFriendPersonaNameHistory", "HasFriend", "GetClanCount", "GetClanByIndex", "GetClanName",
++		"GetClanTag", "GetClanActivityCounts", "DownloadClanActivityCounts", "GetFriendCountFromSource",
++		"GetFriendFromSourceByIndex", "IsUserInSource", "SetInGameVoiceSpeaking", "ActivateGameOverlay",
++		"ActivateGameOverlayToUser", "ActivateGameOverlayToWebPage", "ActivateGameOverlayToStore",
++		"SetPlayedWith", "ActivateGameOverlayInviteDialog", "GetSmallFriendAvatar", "GetMediumFriendAvatar",
++		"GetLargeFriendAvatar", "RequestUserInformation", "RequestClanOfficerList", "GetClanOwner",
++		"GetClanOfficerCount", "GetClanOfficerByIndex", "GetUserRestrictions", "SetRichPresence",
++		"ClearRichPresence", "GetFriendRichPresence", "GetFriendRichPresenceKeyCount",
++		"GetFriendRichPresenceKeyByIndex", "RequestFriendRichPresence", "InviteUserToGame",
++		"GetCoplayFriendCount", "GetCoplayFriend", "GetFriendCoplayTime", "GetFriendCoplayGame",
++		"JoinClanChatRoom", "LeaveClanChatRoom", "GetClanChatMemberCount", "GetChatMemberByIndex",
++		"SendClanChatMessage", "GetClanChatMessage", "IsClanChatAdmin", "IsClanChatWindowOpenInSteam",
++		"OpenClanChatWindowInSteam", "CloseClanChatWindowInSteam", "SetListenForFriendsMessages",
++		"ReplyToFriendMessage", "GetFriendMessage", "GetFollowerCount", "IsFollowing",
++		"EnumerateFollowingList", NULL } },
++	{ "SteamClient012", "SteamClient020", {
++		"CreateSteamPipe", "BReleaseSteamPipe", "ConnectToGlobalUser", "CreateLocalUser", "ReleaseUser",
++		"GetISteamUser", "GetISteamGameServer", "SetLocalIPBinding", "GetISteamFriends", "GetISteamUtils",
++		"GetISteamMatchmaking", "GetISteamMatchmakingServers", "GetISteamGenericInterface",
++		"GetISteamUserStats", "GetISteamGameServerStats", "GetISteamApps", "GetISteamNetworking",
++		"GetISteamRemoteStorage", "GetISteamScreenshots", "RunFrame", "GetIPCCallCount",
++		"SetWarningMessageHook", "BShutdownIfAllPipesClosed", "GetISteamHTTP",
++		"DEPRECATED_GetISteamUnifiedMessages", "GetISteamController", "GetISteamUGC", NULL } },
++	{ "STEAMHTTP_INTERFACE_VERSION001", "STEAMHTTP_INTERFACE_VERSION003", {
++		"CreateHTTPRequest", "SetHTTPRequestContextValue", "SetHTTPRequestNetworkActivityTimeout",
++		"SetHTTPRequestHeaderValue", "SetHTTPRequestGetOrPostParameter", "SendHTTPRequest", "DeferHTTPRequest",
++		"PrioritizeHTTPRequest", "GetHTTPResponseHeaderSize", "GetHTTPResponseHeaderValue",
++		"GetHTTPResponseBodySize", "GetHTTPResponseBodyData", "ReleaseHTTPRequest", "GetHTTPDownloadProgressPct",
++		"SetHTTPRequestRawPostBody", NULL } },
++	// Steamworks 1.21 desktop layout and UGC arguments.
++	{ "STEAMREMOTESTORAGE_INTERFACE_VERSION008", "STEAMREMOTESTORAGE_INTERFACE_VERSION016", {
++		"FileWrite", "FileRead", "FileForget", "FileDelete", "FileShare", "SetSyncPlatforms",
++		"FileWriteStreamOpen", "FileWriteStreamWriteChunk", "FileWriteStreamClose", "FileWriteStreamCancel",
++		"FileExists", "FilePersisted", "GetFileSize", "GetFileTimestamp", "GetSyncPlatforms", "GetFileCount",
++		"GetFileNameAndSize", "GetQuota", "IsCloudEnabledForAccount", "IsCloudEnabledForApp",
++		"SetCloudEnabledForApp", "UGCDownload", "GetUGCDownloadProgress", "GetUGCDetails", "UGCRead",
++		"GetCachedUGCCount", "GetCachedUGCHandle", "PublishWorkshopFile", "CreatePublishedFileUpdateRequest",
++		"UpdatePublishedFileFile", "UpdatePublishedFilePreviewFile", "UpdatePublishedFileTitle",
++		"UpdatePublishedFileDescription", "UpdatePublishedFileVisibility", "UpdatePublishedFileTags",
++		"CommitPublishedFileUpdate", "GetPublishedFileDetails", "DeletePublishedFile",
++		"EnumerateUserPublishedFiles", "SubscribePublishedFile", "EnumerateUserSubscribedFiles",
++		"UnsubscribePublishedFile", "UpdatePublishedFileSetChangeDescription", "GetPublishedItemVoteDetails",
++		"UpdateUserPublishedItemVote", "GetUserPublishedItemVoteDetails", "EnumerateUserSharedWorkshopFiles",
++		"PublishVideo", "SetUserPublishedFileAction", "EnumeratePublishedFilesByUserAction",
++		"EnumeratePublishedWorkshopFiles", NULL } },
++	{ "STEAMREMOTESTORAGE_INTERFACE_VERSION010", "STEAMREMOTESTORAGE_INTERFACE_VERSION016", {
++		"FileWrite", "FileRead", "FileForget", "FileDelete", "FileShare", "SetSyncPlatforms",
++		"FileWriteStreamOpen", "FileWriteStreamWriteChunk", "FileWriteStreamClose", "FileWriteStreamCancel",
++		"FileExists", "FilePersisted", "GetFileSize", "GetFileTimestamp", "GetSyncPlatforms", "GetFileCount",
++		"GetFileNameAndSize", "GetQuota", "IsCloudEnabledForAccount", "IsCloudEnabledForApp",
++		"SetCloudEnabledForApp", "UGCDownload", "GetUGCDownloadProgress", "GetUGCDetails", "UGCRead",
++		"GetCachedUGCCount", "GetCachedUGCHandle", "PublishWorkshopFile", "CreatePublishedFileUpdateRequest",
++		"UpdatePublishedFileFile", "UpdatePublishedFilePreviewFile", "UpdatePublishedFileTitle",
++		"UpdatePublishedFileDescription", "UpdatePublishedFileVisibility", "UpdatePublishedFileTags",
++		"CommitPublishedFileUpdate", "GetPublishedFileDetails", "DeletePublishedFile",
++		"EnumerateUserPublishedFiles", "SubscribePublishedFile", "EnumerateUserSubscribedFiles",
++		"UnsubscribePublishedFile", "UpdatePublishedFileSetChangeDescription", "GetPublishedItemVoteDetails",
++		"UpdateUserPublishedItemVote", "GetUserPublishedItemVoteDetails", "EnumerateUserSharedWorkshopFiles",
++		"PublishVideo", "SetUserPublishedFileAction", "EnumeratePublishedFilesByUserAction",
++		"EnumeratePublishedWorkshopFiles", "UGCDownloadToLocation", NULL } },
++	{ "STEAMAPPS_INTERFACE_VERSION005", "STEAMAPPS_INTERFACE_VERSION008", {
++		"BIsSubscribed", "BIsLowViolence", "BIsCybercafe", "BIsVACBanned", "GetCurrentGameLanguage",
++		"GetAvailableGameLanguages", "BIsSubscribedApp", "BIsDlcInstalled", "GetEarliestPurchaseUnixTime",
++		"BIsSubscribedFromFreeWeekend", "GetDLCCount", "BGetDLCDataByIndex", "InstallDLC", "UninstallDLC",
++		"RequestAppProofOfPurchaseKey", "GetCurrentBetaName", "MarkContentCorrupt", "GetInstalledDepots",
++		"GetAppInstallDir", "RegisterActivationCode", NULL } },
+ 	// Steamworks 1.31; the legacy interfaces have different slot orders.
+ 	{ "SteamUtils007", "SteamUtils010", {
+ 		"GetSecondsSinceAppActive", "GetSecondsSinceComputerActive", "GetConnectedUniverse",
+@@ -192,8 +277,21 @@ static const struct siface *legacy_iface(const char *version)
+ 			}
+ 			for (int j = 0; legacy_extra[j].name && !src; j++) if (!strcmp(legacy_extra[j].name, want)) src = &legacy_extra[j];
+ 			m[k] = src ? *src : (struct smethod){ want, NULL, "X:o", 0, -1 };
++			if (!strcmp(lg->version, "SteamFriends013") && !strcmp(want, "ActivateGameOverlayToWebPage"))
++				m[k].sig = "v:op";
+ 			if (!strcmp(lg->version, "SteamClient016") && !strcmp(want, "SetLocalIPBinding"))
+ 				m[k].sig = "v:ouu";
++			if (!strcmp(lg->version, "STEAMREMOTESTORAGE_INTERFACE_VERSION008")) {
++				if (!strcmp(want, "UGCDownload")) m[k].sig = "l:ol";
++				if (!strcmp(want, "UGCRead")) m[k].sig = "i:olpi";
++				if (!strcmp(want, "GetPublishedFileDetails")) m[k].sig = "l:ol";
++			}
++			if (!strcmp(lg->version, "STEAMREMOTESTORAGE_INTERFACE_VERSION010")) {
++				if (!strcmp(want, "UGCRead")) m[k].sig = "i:olpiu";
++				if (!strcmp(want, "GetPublishedFileDetails")) m[k].sig = "l:ol";
++			}
++			if (!strcmp(lg->version, "STEAMAPPS_INTERFACE_VERSION005") && !strcmp(want, "GetInstalledDepots"))
++				m[k].sig = "u:opu";
+ 			m[k].name = want;
+ 			m[k].flat = NULL;
+ 			m[k].slot = k;		// fixed: the SDK order above
+@@ -550,7 +648,12 @@ static void steam_method(struct hfn *h, uint32_t *args, struct hres *r)
+ 	if (strchr(m->sig, 'X') && !strstr(h->name, "SteamMatchMakingServers"))
+ 		die("Steam method %s is not bridged yet (signature %s)", h->name, m->sig);
+ 	void *self = hobj_unwrap(args[0]);
+-	void *fn = (*(void ***)self)[h->size];
++	uint32_t slot = h->size;
++	// SDK 1.28 appended two accessors without renaming SteamClient012. The
++	// current client's compatibility object can resolve them via slot 12.
++	if (slot >= 25 && !strncmp(h->name, "steam:SteamClient012::", sizeof "steam:SteamClient012::" - 1))
++		slot = 12;
++	void *fn = (*(void ***)self)[slot];
+ 	if (strstr(h->name, "SteamMatchMakingServers") && server_browser(m, fn, self, args, r)) return;
+ 	if (strchr(m->sig, 'X')) die("Steam method %s is not bridged yet (signature %s)", h->name, m->sig);
+ 	if (getenv("MAC32_STEAMARGS") && strstr(m->name, getenv("MAC32_STEAMARGS")))
+@@ -717,7 +820,18 @@ static struct hfn sc[] = {
+ 	R("_mac32steam_Breakpad_SteamWriteMiniDumpUsingExceptionInfoWithBuildId", t_breakpad),
+ };
+ 
+-// dlsym(STEAM_HANDLE, name) lands here
++// CSteamworks resolves older callback exports in the global namespace after
++// the game has initialized the native Steam client.
++g32 steamclient_default_sym(const char *name)
++{
++	if (!steamclient) return 0;
++	if (!strcmp(name, "Steam_BGetCallback")) return host_lookup("_mac32steam_Steam_BGetCallback");
++	if (!strcmp(name, "Steam_FreeLastCallback")) return host_lookup("_mac32steam_Steam_FreeLastCallback");
++	if (!strcmp(name, "Steam_GetAPICallResult")) return host_lookup("_mac32steam_Steam_GetAPICallResult");
++	return 0;
++}
++
++// dlsym(STEAM_HANDLE, name) lands here.
+ g32 steamclient_sym(const char *name)
+ {
+ 	char n[256];

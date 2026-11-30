@@ -1,0 +1,55 @@
+diff --git a/src/legacy.m b/src/legacy.m
+index 97d09da..6d63e6d 100644
+--- a/src/legacy.m
++++ b/src/legacy.m
+@@ -2316,6 +2316,40 @@ static int w_FSIterateForks(const FSRef *ref, CatPositionRec *iterator, HFSUniSt
+ 	return FSIterateForks(ref, iterator, name, size, allocated);
+ }
+ 
++static int w_GetEOF(int16_t fork, void *output)
++{
++	if (!output) return paramErr;
++	SInt64 size;
++	OSStatus status = FSGetForkSize(fork, &size);
++	if (status == errFSBadForkRef) return rfNumErr;
++	if (status != noErr) return status;
++	if (size > INT32_MAX) return fileBoundsErr;
++	// The guest's signed long is four bytes and may be only two-byte aligned.
++	int32_t guest_size = (int32_t)size;
++	memcpy(output, &guest_size, sizeof guest_size);
++	return noErr;
++}
++
++static int w_SetFPos(int16_t fork, uint16_t mode, int32_t offset)
++{
++	OSStatus status = FSSetForkPosition(fork, mode, offset);
++	return status == errFSBadForkRef ? rfNumErr : status;
++}
++
++static int w_FSRead(int16_t fork, void *count, void *buffer)
++{
++	if (!count) return paramErr;
++	int32_t requested;
++	memcpy(&requested, count, sizeof requested);
++	if (requested < 0 || (requested && !buffer)) return paramErr;
++	ByteCount actual = 0;
++	OSStatus status = FSReadFork(fork, fsAtMark, 0, requested, buffer, &actual);
++	// FSRead reports bytes read even when the request crosses EOF.
++	int32_t guest_count = (int32_t)actual;
++	memcpy(count, &guest_count, sizeof guest_count);
++	return status == errFSBadForkRef ? rfNumErr : status;
++}
++
+ static int w_FSCreateFork(const FSRef *ref, UniCharCount length, const UniChar *name)
+ {
+ 	return FSCreateFork(ref, length, name);
+@@ -2661,6 +2695,9 @@ static struct hfn legacy_fns[] = {
+ 	G("_AcquireIconRef", AcquireIconRef, "i:o"),
+ 	G("_X2Fix", X2Fix, "i:d"),
+ 	R("_FSOpenFork", t_FSOpenFork),
++	G("_GetEOF", w_GetEOF, "i:ip"),
++	G("_SetFPos", w_SetFPos, "i:iui"),
++	G("_FSRead", w_FSRead, "i:ipp"),
+ 	G("_FSDeleteObject", FSDeleteObject, "i:p"), G("_FSFlushFork", FSFlushFork, "i:i"),
+ 	G("_FSMakeFSRefUnicode", FSMakeFSRefUnicode, "i:pupup"),
+ 	G("_FSRenameUnicode", FSRenameUnicode, "i:pupup"),

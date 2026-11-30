@@ -1,0 +1,39 @@
+diff --git a/src/apple2.m b/src/apple2.m
+--- a/src/apple2.m
++++ b/src/apple2.m
+@@ -544,7 +544,24 @@
+ {
+ 	return CGDisplayBestModeForParameters(d, bpp, w, h, exact);
+ }
+-static void t_nsvErr(uint32_t *args, struct hres *r) { (void)args; RET(-35); }
++static int w_FSGetVolumeInfo(int volume, uint32_t index, FSVolumeRefNum *actual,
++			    uint32_t fields, void *guest_info, HFSUniStr255 *name, FSRef *root)
++{
++	// The packed records match up to the final driver reference, which
++	// is four bytes on the host and two bytes in the i386 ABI.
++	_Static_assert(offsetof(FSVolumeInfo, driverRefNum) == 124, "FSVolumeInfo prefix");
++	_Static_assert(sizeof(HFSUniStr255) == 512 && sizeof(FSRef) == 80, "volume outputs");
++	FSVolumeInfo info = {0};
++	OSErr status = FSGetVolumeInfo((FSVolumeRefNum)volume, index, actual, fields,
++				      guest_info ? &info : NULL, name, root);
++	if (status == noErr && guest_info) {
++		const size_t prefix = offsetof(FSVolumeInfo, driverRefNum);
++		int16_t driver = (int16_t)info.driverRefNum;
++		memcpy(guest_info, &info, prefix);
++		memcpy((uint8_t *)guest_info + prefix, &driver, sizeof driver);
++	}
++	return status;
++}
+ static void t_palette_new(uint32_t *args, struct hres *r) { (void)args; RET(hobj_wrap((void *)kCFNull)); }
+ 
+ static struct hfn apple2_fns[] = {
+@@ -583,8 +600,7 @@
+ 	// 0 for every selector: Roman script, and no cached KCHR keyboard table, so
+ 	// SDL 1.2 keeps its built-in key map
+ 	R("_GetScriptManagerVariable", t_zero),
+-	// SDL 1.2 lists volumes to find audio CDs: report none (nsvErr)
+-	R("_FSGetVolumeInfo", t_nsvErr),
++	G("_FSGetVolumeInfo", w_FSGetVolumeInfo, "i:iupuppp"),
+ 	R("_CGPaletteCreateDefaultColorPalette", t_palette_new), R("_CGPaletteCreateWithDisplay", t_palette_new),
+ 	R("_CGPaletteRelease", t_nothing), R("_CGPaletteSetColorAtIndex", t_nothing),
+ 	R("_CGDisplayCanSetPalette", t_zero), R("_CGDisplaySetPalette", t_ok),

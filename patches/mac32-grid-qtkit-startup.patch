@@ -1,0 +1,92 @@
+--- /dev/null
++++ b/patches/grid_qtkit_startup.c
+@@ -0,0 +1,44 @@
++#include "../src/patches.h"
++#include <Carbon/Carbon.h>
++#include <string.h>
++
++extern int macho_section(struct image *, const char *, const char *, g32 *, uint32_t *);
++extern int grid_qtkit_startup_available(void);
++
++static void t_grid_quicktime_requirement(uint32_t *args, struct hres *r)
++{
++	SInt32 version = 0;
++	OSErr status = Gestalt(A(0), &version);
++	if (status != noErr && A(0) == gestaltQuickTimeVersion && grid_qtkit_startup_available()) {
++		version = 0x03000000;
++		status = noErr;
++		LOG("GRID: original startup clips are playable via the QTKit bridge\n");
++	}
++	if (A(1)) *(int32_t *)G2H(A(1)) = version;
++	RET(status);
++}
++
++static int apply(struct image *image)
++{
++	static const uint8_t expected[] = {0xe8, 0xe3, 0xe3, 0x2c, 0x00};
++	const uint32_t offset = 0x998814 - 0x26f0;
++	g32 text;
++	uint32_t size;
++	if (!macho_section(image, "__TEXT", "__text", &text, &size) ||
++	    size < offset + sizeof expected) return 0;
++	g32 address = text + offset;
++	uint8_t *call = G2H(address);
++	if (memcmp(call, expected, sizeof expected)) return 0;
++	static struct hfn requirement = R("_mac32_grid_quicktime_requirement", t_grid_quicktime_requirement);
++	uint32_t displacement = hfn_stub(&requirement) - (address + sizeof expected);
++	memcpy(call + 1, &displacement, sizeof displacement);
++	return 1;
++}
++
++const struct guest_patch patch_grid_qtkit_startup = {
++	.library = "GRID",
++	.sha256 = "e49717a8049e84efb8790ef4a7e61a5a49badf57c4fcd96e159bf3ad746ff224",
++	.game = "GRID standalone, loose-data edition",
++	.what = "check QTKit playback support at startup",
++	.apply = apply,
++};
+--- a/src/patches.c
++++ b/src/patches.c
+@@ -12,6 +12,7 @@
+ extern const struct guest_patch patch_gta3_cider_options;
+ extern const struct guest_patch patch_lego_display_modes;
+ extern const struct guest_patch patch_grid_timedwait;
++extern const struct guest_patch patch_grid_qtkit_startup;
+ static const struct guest_patch *const all[] = {
+ 	&patch_source2024_vguimatsurface,
+ 	&patch_css2024_launcher,
+@@ -22,6 +23,7 @@
+ 	&patch_gta3_cider_options,
+ 	&patch_lego_display_modes,
+ 	&patch_grid_timedwait,
++	&patch_grid_qtkit_startup,
+ };
+ 
+ int patch_jump(struct image *img, const char *fn, struct hfn *h)
+--- a/src/qtkit.m
++++ b/src/qtkit.m
+@@ -169,6 +169,24 @@
+ - (instancetype)initWithAttributes:(NSDictionary *)attributes error:(NSError **)error;
+ - (void)setVisualContext:(Mac32QTVisualContext *)context;
+ @end
++
++int grid_qtkit_startup_available(void)
++{
++	extern void *guest_main_cfbundle(void);
++	CFBundleRef game = guest_main_cfbundle();
++	if (!game) return 0;
++	NSURL *resources = [(NSURL *)CFBundleCopyResourcesDirectoryURL(game) autorelease];
++	NSURL *directory = [resources URLByAppendingPathComponent:@"Data/video" isDirectory:YES];
++	for (NSString *clip in @[@"feral.mov", @"intro.mov", @"intro_us.mov"]) {
++		NSURL *url = [directory URLByAppendingPathComponent:clip];
++		if (!url || ![[NSFileManager defaultManager] isReadableFileAtPath:url.path]) return 0;
++		AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
++		CMTime duration = asset.duration;
++		if (!asset.playable || ![asset tracksWithMediaType:AVMediaTypeVideo].count ||
++		    !CMTIME_IS_NUMERIC(duration) || duration.value <= 0) return 0;
++	}
++	return 1;
++}
+ 
+ @implementation QTMovie
+ + (instancetype)movie { return [[[self alloc] init] autorelease]; }

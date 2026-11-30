@@ -1,0 +1,989 @@
+diff --git a/Makefile b/Makefile
+index d03e0d4..b5376ec 100644
+--- a/Makefile
++++ b/Makefile
+@@ -2,7 +2,7 @@
+ CC = clang
+ CFLAGS = -arch x86_64 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations \
+          -DGL_SILENCE_DEPRECATION -Wno-missing-field-initializers
+-LDFLAGS = -arch x86_64 -lffi -lcurl -liconv -licucore -lz -framework Foundation -framework AppKit -framework WebKit -framework CoreServices -framework Carbon -framework AVFoundation -framework CoreMedia \
++LDFLAGS = -arch x86_64 -lffi -lcurl -liconv -licucore -lz -lresolv -framework Foundation -framework AppKit -framework WebKit -framework CoreServices -framework Carbon -framework AVFoundation -framework CoreMedia \
+           -framework IOKit -framework GameController -framework CoreHaptics -framework OpenGL -framework OpenCL -framework ApplicationServices -framework ImageIO -framework CFNetwork -framework SystemConfiguration -framework CoreText -framework AudioToolbox -framework CoreAudio -framework OpenAL -framework CoreVideo -framework UniformTypeIdentifiers -framework Carbon -framework Security -framework QuartzCore -framework CoreMIDI -framework AudioUnit -Wl,-pagezero_size,0x1000 -Wl,-no_pie -Wl,-image_base,0x200000000 \
+           -Wl,-segaddr,__RESERVE,0x1000 -Wl,-segprot,__RESERVE,rwx,---
+ SRC = src/main.c src/lowmem.c src/cpu.c src/thunks.c src/libc.c src/malloc_zones.c src/format.c src/aio_bridge.c src/media_bridge.c \
+diff --git a/patches/showdown_eon.c b/patches/showdown_eon.c
+new file mode 100644
+index 0000000..c894a31
+--- /dev/null
++++ b/patches/showdown_eon.c
+@@ -0,0 +1,270 @@
++#include "../src/patches.h"
++#include <errno.h>
++#include <mach/mach.h>
++#include <pthread.h>
++#include <string.h>
++#include <sys/mman.h>
++
++extern int macho_section(struct image *, const char *, const char *, g32 *, uint32_t *);
++
++static pthread_key_t teb_key, chain_key;
++static int active;
++
++int showdown_eon_patch_active(void) { return active; }
++
++static void t_install_teb(uint32_t *args, struct hres *r)
++{
++	if ((int32_t)A(0) != -1 || !A(1) || A(2) != 1) {
++		errno = EINVAL;
++		RET(-1);
++		return;
++	}
++	const uint8_t *d = G2H(A(1));
++	const g32 teb = d[2] | ((g32)d[3] << 8) | ((g32)d[4] << 16) | ((g32)d[7] << 24);
++	if (d[0] != 0xff || d[1] != 0x0f || d[5] != 0xf2 || d[6] != 0x40 ||
++	    !teb || *(g32 *)G2H(teb + 0x18) != teb) {
++		errno = EINVAL;
++		RET(-1);
++		return;
++	}
++	int error = pthread_setspecific(teb_key, G2H(teb));
++	if (!error) error = pthread_setspecific(chain_key, G2H(*(g32 *)G2H(teb)));
++	if (error) {
++		errno = error;
++		RET(-1);
++		return;
++	}
++	LOG("eON: projected guest TEB %#x into the host thread's TSD\n", teb);
++	RET(2);
++}
++
++static struct hfn install_teb = R("_mac32_showdown_install_teb", t_install_teb);
++
++static uint32_t teb_slot, chain_slot;
++
++static uint32_t read32(const uint8_t *p)
++{
++	uint32_t result;
++	memcpy(&result, p, sizeof result);
++	return result;
++}
++
++static uint16_t read16(const uint8_t *p)
++{
++	uint16_t result;
++	memcpy(&result, p, sizeof result);
++	return result;
++}
++
++static void patch_branch(uint8_t *p, uint8_t opcode, g32 target);
++
++static int prepare_pe(g32 base)
++{
++	// Late-loaded DLLs can be relocated well above the preferred image
++	// range. Read their headers only after checking that the page is mapped.
++	uint8_t image[4096];
++	vm_size_t bytes = 0;
++	if (base < LOW_START || base > LOW_END - sizeof image || (base & 0xfff) ||
++	    vm_read_overwrite(mach_task_self(), base, sizeof image, (vm_address_t)image, &bytes) != KERN_SUCCESS ||
++	    bytes != sizeof image || read16(image) != 0x5a4d) return 0;
++	uint32_t pe = read32(image + 0x3c);
++	if (pe > 0x800 || read32(image + pe) != 0x4550 || read16(image + pe + 4) != 0x14c) return 0;
++	uint32_t section_count = read16(image + pe + 6);
++	uint32_t optional_size = read16(image + pe + 20);
++	if (!section_count || section_count > 16 || optional_size < 96 || optional_size > 256) return 0;
++	const uint8_t *optional = image + pe + 24;
++	if (read16(optional) != 0x10b) return 0;
++	uint32_t image_size = read32(optional + 56);
++	if (!image_size || image_size > LOW_END - base || image_size > 128 * 1024 * 1024) return 0;
++	const uint8_t *sections = optional + optional_size;
++	for (uint32_t section = 0; section < section_count; section++) {
++		const uint8_t *header = sections + 40 * section;
++		uint32_t size = read32(header + 8), offset = read32(header + 12);
++		if (!(read32(header + 36) & 0x20000000) || offset > image_size || size > image_size - offset ||
++		    (offset & 0xfff) || !size) continue;
++		// Only the observed .text format is covered here. In particular,
++		// the unpacker's writable output must not be made read-only.
++		if (memcmp(header, ".text\0\0\0", 8)) continue;
++		uint8_t *code = G2H(base + offset);
++		if (mprotect(code, size, PROT_READ | PROT_WRITE | PROT_EXEC)) continue;
++		unsigned patched = 0;
++		uint8_t *stubs = NULL;
++		uint32_t used = 0;
++		for (uint32_t i = 0; i + 7 <= size; i++) {
++			uint8_t *p = code + i;
++			if (p[0] != 0x64) continue;
++			uint32_t disp;
++			if (p[1] == 0xa1 || p[1] == 0xa3) disp = 2;
++			else if (((p[1] == 0x89 || p[1] == 0x8b) && (p[2] & 0xc7) == 5) ||
++			    (p[1] == 0xff && p[2] == 0x35) || (p[1] == 0x8f && p[2] == 5) ||
++			    (p[1] == 0xc7 && p[2] == 5)) disp = 3;
++			else continue;
++			const uint32_t field = read32(p + disp);
++			if ((field == 4 || field == 8 || field == 0x2c) && (p[1] == 0xa1 || p[1] == 0x8b)) {
++				uint8_t reg = p[1] == 0xa1 ? 0 : (p[2] >> 3) & 7;
++				if (reg == 4) continue;
++				if (!stubs) stubs = G2H(low_pages(4096, PROT_READ | PROT_WRITE));
++				if (used > 4096 - 15) die("too many eON PE thread field reads");
++				uint8_t *stub = stubs + used;
++				stub[0] = 0x65; stub[1] = 0x8b; stub[2] = 5 | (reg << 3);
++				memcpy(stub + 3, &teb_slot, 4);
++				stub[7] = 0x8b; stub[8] = 0x40 | (reg << 3) | reg; stub[9] = field;
++				patch_branch(stub + 10, 0xe9, H2G(p + disp + 4));
++				patch_branch(p, 0xe9, H2G(stub));
++				memset(p + 5, 0x90, disp - 1);
++				used += 15;
++			} else if (field == 0 || field == 0x18) {
++				p[0] = 0x65;
++				memcpy(p + disp, field ? &teb_slot : &chain_slot, 4);
++			} else {
++				if (field < 0x100) LOG("eON: PE potential TLS reference at %#x offset %#x\n", base + offset + i, field);
++				continue;
++			}
++			patched++;
++			i += disp + 3;
++		}
++		if (stubs && mprotect(stubs, 4096, PROT_READ | PROT_EXEC)) die("unable to finalize eON thread field stubs");
++		if (mprotect(code, size, PROT_READ | PROT_EXEC)) die("unable to restore eON PE code protection");
++		LOG("eON: PE %#x timestamp %#x section %.8s, projected %u TLS references\n",
++			base, read32(image + pe + 8), header, patched);
++	}
++	return 1;
++}
++
++static void t_prepare_module(uint32_t *args, struct hres *r)
++{
++	static int main_ready;
++	if (!main_ready) main_ready = prepare_pe(0x00400000);
++	prepare_pe(A(0));
++}
++
++static struct hfn prepare_module = R("_mac32_showdown_prepare_module", t_prepare_module);
++
++static void patch_branch(uint8_t *p, uint8_t opcode, g32 target)
++{
++	uint32_t relative = target - H2G(p + 5);
++	p[0] = opcode;
++	memcpy(p + 1, &relative, 4);
++}
++
++static int apply(struct image *img)
++{
++	static const struct { uint32_t address; uint8_t size; uint8_t bytes[7]; } places[] = {
++		{0x0402daf3, 3, {0x66, 0x8c, 0xe0}},
++		{0x0402daf6, 3, {0x66, 0x85, 0xc0}},
++		{0x0402daf9, 2, {0x74, 0x0d}},
++		{0x0402dc13, 3, {0x66, 0x8c, 0xe1}},
++		{0x0402dc1b, 3, {0x66, 0x85, 0xc9}},
++		{0x0402dc1e, 2, {0x74, 0x14}},
++		{0x0402dd49, 3, {0x66, 0x8e, 0xe0}},
++		{0x0402ea89, 3, {0x66, 0x8e, 0xe7}},
++		{0x041790a3, 3, {0x66, 0x8e, 0xe1}},
++	};
++	static const struct { uint32_t address; uint8_t prefix; uint8_t reg; } chain_sites[] = {
++		{0x04178ba8, 0xff, 0x35},
++		{0x04178baf, 0x89, 0x25},
++		{0x04178bc7, 0x8b, 0x25},
++		{0x04178bce, 0x8f, 0x05},
++		{0x04179042, 0xa3, 0},
++	};
++	g32 text;
++	uint32_t size;
++	if (!macho_section(img, "__TEXT", "__text", &text, &size)) return 0;
++	// This retail image is linked at its regular guest address.
++	if (text > 0x04015391 || text + size <= 0x041e23a8) return 0;
++
++	uint8_t *call = G2H(0x0402dd38);
++	// The loader has separate TLS-callback and DLL-entry dispatch sites
++	// for initial attach and for DLLs loaded after startup.
++	static const struct { g32 address; uint8_t push_module; } attach_sites[] = {
++		{0x041e1cc3, 0x57}, {0x041e1cf0, 0x56},
++		{0x041e2173, 0x53}, {0x041e21f0, 0x53},
++	};
++	for (size_t i = 0; i < sizeof attach_sites / sizeof attach_sites[0]; i++)
++		if (memcmp(G2H(attach_sites[i].address), "\xff\xd0\x83\xec\x0c", 5)) return 0;
++	if (memcmp(call, "\xe8\x51\x65\x3f\x00", 5)) return 0;
++	for (size_t i = 0; i < sizeof places / sizeof places[0]; ++i)
++		if (memcmp(G2H(places[i].address), places[i].bytes, places[i].size)) return 0;
++	for (size_t i = 0; i < sizeof chain_sites / sizeof chain_sites[0]; ++i) {
++		const uint8_t *p = G2H(chain_sites[i].address);
++		uint8_t offset = chain_sites[i].prefix == 0xa3 ? 2 : 3;
++		if (p[0] != 0x64 || p[1] != chain_sites[i].prefix ||
++		    (offset == 3 && p[2] != chain_sites[i].reg) || memcmp(p + offset, "\0\0\0\0", 4))
++			return 0;
++	}
++
++	if (pthread_key_create(&teb_key, NULL)) return 0;
++	if (pthread_key_create(&chain_key, NULL)) {
++		pthread_key_delete(teb_key);
++		return 0;
++	}
++	teb_slot = (uint32_t)teb_key * sizeof(void *);
++	chain_slot = (uint32_t)chain_key * sizeof(void *);
++
++	// Check that this Rosetta build resolves a 32-bit GS-relative read
++	// to the same pthread slot used on the host side.
++	g32 scratch = low_pages(4096, PROT_READ | PROT_WRITE);
++	uint8_t *code = G2H(scratch);
++	memcpy(code, "\x65\xa1\0\0\0\0\xc3", 7);
++	memcpy(code + 2, &teb_slot, 4);
++	pthread_setspecific(teb_key, G2H(0x771eb));
++	int ready = !mprotect(code, 4096, PROT_READ | PROT_EXEC) &&
++	    (g32)gcall(scratch, 0) == 0x771eb;
++	pthread_setspecific(teb_key, NULL);
++	low_free(scratch);
++	if (!ready) {
++		pthread_key_delete(chain_key);
++		pthread_key_delete(teb_key);
++		return 0;
++	}
++
++	unsigned loads = 0;
++	uint8_t *start = G2H(text);
++	for (uint32_t i = 0; i + 7 <= size; ++i) {
++		uint8_t *p = start + i;
++		if (p[0] != 0x64) continue;
++		uint8_t offset;
++		if (p[1] == 0xa1) offset = 2;
++		else if (p[1] == 0x8b && (p[2] & 0xc7) == 0x05) offset = 3;
++		else continue;
++		if (memcmp(p + offset, "\x18\0\0\0", 4)) continue;
++		p[0] = 0x65;
++		memcpy(p + offset, &teb_slot, 4);
++		loads++;
++		i += offset + 3;
++	}
++	for (size_t i = 0; i < sizeof chain_sites / sizeof chain_sites[0]; ++i) {
++		uint8_t *p = G2H(chain_sites[i].address);
++		p[0] = 0x65;
++		memcpy(p + (p[1] == 0xa3 ? 2 : 3), &chain_slot, 4);
++	}
++	for (size_t i = 0; i < sizeof places / sizeof places[0]; ++i)
++		memset(G2H(places[i].address), 0x90, places[i].size);
++	g32 hook_address = low_pages(4096, PROT_READ | PROT_WRITE);
++	uint8_t *hook = G2H(hook_address);
++	g32 prepare = hfn_stub(&prepare_module);
++	for (size_t i = 0; i < sizeof attach_sites / sizeof attach_sites[0]; i++) {
++		uint8_t *stub = hook + i * 32;
++		memcpy(stub, "\x9c\x60\x53\xe8\0\0\0\0\x83\xc4\x04\x61\x9d\xff\xd0\x83\xec\x0c\xe9\0\0\0\0", 23);
++		stub[2] = attach_sites[i].push_module;
++		patch_branch(stub + 3, 0xe8, prepare);
++		patch_branch(stub + 18, 0xe9, attach_sites[i].address + 5);
++	}
++	if (mprotect(hook, 4096, PROT_READ | PROT_EXEC)) die("unable to install eON PE load hook");
++	for (size_t i = 0; i < sizeof attach_sites / sizeof attach_sites[0]; i++)
++		patch_branch(G2H(attach_sites[i].address), 0xe9, hook_address + i * 32);
++	g32 target = hfn_stub(&install_teb);
++	uint32_t delta = target - 0x0402dd3d;
++	memcpy(call + 1, &delta, 4);
++	fprintf(stderr, "[mac32] eON: rewrote %u TEB reads in the wrapper\n", loads);
++	active = 1;
++	return 1;
++}
++
++const struct guest_patch patch_showdown_eon = {
++	.library = "DiRT Showdown",
++	.sha256 = "018514025121cb85ecd68605b3a6aab54c638ff003797b1e303f05b0de431952",
++	.game = "DiRT Showdown Steam 1.1.1",
++	.what = "use per-thread guest TEB storage for eON",
++	.apply = apply,
++};
+diff --git a/src/apple.m b/src/apple.m
+index 50198ae..2c1f716 100644
+--- a/src/apple.m
++++ b/src/apple.m
+@@ -5,6 +5,7 @@
+ #import <ApplicationServices/ApplicationServices.h>
+ #import <Carbon/Carbon.h>
+ #import <IOKit/IOKitLib.h>
++#import <IOKit/pwr_mgt/IOPMLib.h>
+ #import <OpenGL/OpenGL.h>
+ #import <ImageIO/ImageIO.h>
+ #import <CFNetwork/CFNetwork.h>
+@@ -952,6 +953,7 @@ static struct hfn apple[] = {
+ 	G("_CPSSetFrontProcess", w_CPSSetFrontProcess, "i:p"),
+ 	G("_SetSystemUIMode", w_SetSystemUIMode, "i:uu"),
+ 	// CGL
++	G("_IOPMAssertionCreateWithName", IOPMAssertionCreateWithName, "i:ouop"),
+ 	R("_CGLChoosePixelFormat", t_CGLChoosePixelFormat),
+ 	R("_CGLCreateContext", t_CGLCreateContext),
+ 	R("_CGLQueryRendererInfo", t_CGLQueryRendererInfo),
+diff --git a/src/apple2.m b/src/apple2.m
+index e7e2fe3..9088d90 100644
+--- a/src/apple2.m
++++ b/src/apple2.m
+@@ -539,6 +539,7 @@ static struct hfn apple2_fns[] = {
+ 	G("_CGEventSourceKeyState", w_CGEventSourceKeyState, "i:iu"),
+ 	R("_HideMenuBar", t_HideMenuBar), R("_ShowMenuBar", t_ShowMenuBar), R("_UpdateSystemActivity", t_zero),
+ 	R("_NSPointInRect", t_NSPointInRect),
++	G("_NSIsEmptyRect", NSIsEmptyRect, "b:R"),
+ 
+ 	// sleep/wake notices: report that registration failed (SDL 1.2 carries on)
+ 	R("_IORegisterForSystemPower", t_zero), R("_IOAllowPowerChange", t_ok), R("_IODeregisterForSystemPower", t_ok),
+diff --git a/src/audio.c b/src/audio.c
+index 7e62e5a..084eee8 100644
+--- a/src/audio.c
++++ b/src/audio.c
+@@ -282,6 +282,12 @@ struct unit_listener {
+ 	g32 function, refcon, guest_unit;
+ 	struct unit_listener *next;
+ };
++struct render_observer {
++	g32 function, refcon, flags, ts, abl;
++	g32 data[MAXBUF];
++	uint32_t capacity[MAXBUF];
++	struct render_observer *next;
++};
+ struct gunit {
+ 	AudioUnit u;
+ 	g32 proc, refcon;		// guest AURenderCallback
+@@ -292,6 +298,7 @@ struct gunit {
+ 	g32 render_data[MAXBUF];
+ 	uint32_t render_capacity[MAXBUF];
+ 	struct unit_listener *listeners;
++	struct render_observer *observers;
+ 	struct gunit *next;
+ };
+ static struct gunit *units;
+@@ -314,6 +321,15 @@ static struct gunit *unit_of(AudioUnit u, int make)
+ 	return g;
+ }
+ 
++static void free_render_observer(struct render_observer *observer)
++{
++	for (unsigned i = 0; i < MAXBUF; i++) gfree(observer->data[i]);
++	gfree(observer->flags);
++	gfree(observer->ts);
++	gfree(observer->abl);
++	free(observer);
++}
++
+ static void unit_forget(AudioUnit u)
+ {
+ 	pthread_mutex_lock(&lk);
+@@ -331,6 +347,11 @@ static void unit_forget(AudioUnit u)
+ 				g->listeners = listener->next;
+ 				free(listener);
+ 			}
++			while (g->observers) {
++				struct render_observer *observer = g->observers;
++				g->observers = observer->next;
++				free_render_observer(observer);
++			}
+ 			free(g);
+ 			break;
+ 		}
+@@ -364,6 +385,72 @@ static void t_AudioUnitAddPropertyListener(uint32_t *args, struct hres *r)
+ 	RET(status);
+ }
+ 
++static OSStatus unit_render_notify(void *context, AudioUnitRenderActionFlags *flags,
++	const AudioTimeStamp *ts, UInt32 bus, UInt32 frames, AudioBufferList *io)
++{
++	struct render_observer *observer = context;
++	if (io && io->mNumberBuffers > MAXBUF) return kAudio_ParamError;
++	UInt32 count = io ? io->mNumberBuffers : 0;
++	uint32_t *list = G2H(observer->abl);
++	list[0] = count;
++	for (UInt32 i = 0; i < count; i++) {
++		const AudioBuffer *buffer = &io->mBuffers[i];
++		UInt32 size = buffer->mDataByteSize;
++		if (buffer->mData && size > observer->capacity[i]) {
++			g32 slot = grealloc(observer->data[i], size);
++			if (!slot) return kAudio_MemFullError;
++			observer->data[i] = slot;
++			observer->capacity[i] = size;
++		}
++		g32 data = buffer->mData && size ? observer->data[i] : 0;
++		if (data) {
++			if (flags && (*flags & kAudioUnitRenderAction_PostRender)) memcpy(G2H(data), buffer->mData, size);
++			else memset(G2H(data), 0, size);
++		}
++		list[1 + i * 3] = buffer->mNumberChannels;
++		list[2 + i * 3] = size;
++		list[3 + i * 3] = data;
++	}
++	*(uint32_t *)G2H(observer->flags) = flags ? *flags : 0;
++	if (ts) memcpy(G2H(observer->ts), ts, sizeof *ts);
++	return (OSStatus)gcall(observer->function, 6, observer->refcon, flags ? observer->flags : 0,
++		ts ? observer->ts : 0, bus, frames, io ? observer->abl : 0);
++}
++
++static void t_AudioUnitAddRenderNotify(uint32_t *args, struct hres *r)
++{
++	if (!A(0) || !A(1)) { RET(kAudio_ParamError); return; }
++	AudioUnit unit = hobj_unwrap(A(0));
++	struct gunit *record = unit_of(unit, 1);
++	pthread_mutex_lock(&lk);
++	for (struct render_observer *o = record->observers; o; o = o->next) {
++		if (o->function == A(1) && o->refcon == A(2)) {
++			pthread_mutex_unlock(&lk);
++			RET(0);
++			return;
++		}
++	}
++	struct render_observer *observer = calloc(1, sizeof *observer);
++	if (!observer) {
++		pthread_mutex_unlock(&lk);
++		RET(kAudio_MemFullError);
++		return;
++	}
++	observer->function = A(1);
++	observer->refcon = A(2);
++	observer->flags = gcalloc(1, sizeof(AudioUnitRenderActionFlags));
++	observer->ts = gcalloc(1, sizeof(AudioTimeStamp));
++	observer->abl = gcalloc(1, 4 + 12 * MAXBUF);
++	OSStatus status = AudioUnitAddRenderNotify(unit, unit_render_notify, observer);
++	if (!status) {
++		observer->next = record->observers;
++		record->observers = observer;
++	}
++	pthread_mutex_unlock(&lk);
++	if (status) free_render_observer(observer);
++	RET(status);
++}
++
+ static OSStatus unit_render(void *ud, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts, UInt32 bus,
+ 			    UInt32 frames, AudioBufferList *io)
+ {
+@@ -476,7 +563,7 @@ static void t_CloseComponent(uint32_t *args, struct hres *r)
+ 	AudioUnit u = hobj_unwrap(A(0));
+ 	AudioOutputUnitStop(u);
+ 	OSStatus s = AudioComponentInstanceDispose(u);
+-	unit_forget(u);
++	if (!s) unit_forget(u);
+ 	RET(s);
+ }
+ 
+@@ -822,10 +909,13 @@ static struct hfn au[] = {
+ 	R("_FindNextComponent", t_FindNextComponent), R("_OpenAComponent", t_OpenAComponent),
+ 	R("_OpenComponent", t_OpenComponent), R("_CloseComponent", t_CloseComponent),
+ 	R("_AudioComponentFindNext", t_FindNextComponent), R("_AudioComponentInstanceNew", t_AudioComponentInstanceNew),
++	G("_AudioComponentInstanceGetComponent", AudioComponentInstanceGetComponent, "o:o"),
++	G("_AudioComponentGetVersion", AudioComponentGetVersion, "i:op"),
+ 	R("_AudioComponentInstanceDispose", t_CloseComponent),
+ 	R("_AudioUnitSetProperty", t_AudioUnitSetProperty), R("_AudioUnitGetProperty", t_AudioUnitGetProperty),
+ 	R("_AudioUnitGetPropertyInfo", t_AudioUnitGetPropertyInfo),
+ 	R("_AudioUnitRender", t_AudioUnitRender),
++	R("_AudioUnitAddRenderNotify", t_AudioUnitAddRenderNotify),
+ 	R("_AudioUnitAddPropertyListener", t_AudioUnitAddPropertyListener),
+ 	G("_AudioUnitInitialize", w_AudioUnitInitialize, "i:o"), G("_AudioUnitUninitialize", w_AudioUnitUninitialize, "i:o"),
+ 	G("_AudioUnitReset", w_AudioUnitReset, "i:ouu"),
+diff --git a/src/dirt3_overlay.m b/src/dirt3_overlay.m
+index 7c761ea..793bd2b 100644
+--- a/src/dirt3_overlay.m
++++ b/src/dirt3_overlay.m
+@@ -3,7 +3,10 @@
+ #import <IOKit/IOKitLib.h>
+ #import <OpenGL/OpenGL.h>
+ #import <OpenGL/gl3.h>
++#include <fcntl.h>
+ #include <math.h>
++#include <sys/mman.h>
++#include <unistd.h>
+ #include <os/lock.h>
+ #include <stdatomic.h>
+ #include <sys/resource.h>
+@@ -415,11 +418,52 @@ static void install_overlay_monitor(void)
+ 		}];
+ }
+ 
++// Per-present timestamps for isolated game benchmarks. The shared mapping
++// avoids stdio and file writes on the rendering thread.
++#define PRESENT_TRACE_CAPACITY 262144
++struct present_trace_entry {
++	uint64_t monotonic_ns;
++	uintptr_t context;
++};
++static struct present_trace {
++	uint64_t count;
++	struct present_trace_entry entries[PRESENT_TRACE_CAPACITY];
++} *present_trace;
++static os_unfair_lock present_trace_lock = OS_UNFAIR_LOCK_INIT;
++
++void record_benchmark_present(CGLContextObj context)
++{
++	static dispatch_once_t ready;
++	dispatch_once(&ready, ^{
++		const char *path = getenv("MAC32_PRESENT_TRACE");
++		if (!path || !*path) return;
++		int fd = open(path, O_RDWR | O_CREAT | O_EXCL, 0600);
++		if (fd < 0) return;
++		if (!ftruncate(fd, sizeof(*present_trace))) {
++			void *mapping = mmap(NULL, sizeof(*present_trace), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++			if (mapping != MAP_FAILED) present_trace = mapping;
++		}
++		close(fd);
++	});
++	if (!present_trace || !context) return;
++
++	os_unfair_lock_lock(&present_trace_lock);
++	uint64_t i = present_trace->count;
++	if (i < PRESENT_TRACE_CAPACITY) {
++		present_trace->entries[i] = (struct present_trace_entry) {
++			clock_gettime_nsec_np(CLOCK_MONOTONIC), (uintptr_t)context,
++		};
++		__atomic_store_n(&present_trace->count, i + 1, __ATOMIC_RELEASE);
++	}
++	os_unfair_lock_unlock(&present_trace_lock);
++}
++
+ CGLError dirt3_flush_drawable(CGLContextObj context)
+ {
+ 	finish_gpu_query(context, atomic_load_explicit(&recording, memory_order_relaxed));
+ 	CGLError result = CGLFlushDrawable(context);
+ 	if (result != kCGLNoError) return result;
++	record_benchmark_present(context);
+ 	if (atomic_load_explicit(&recording, memory_order_relaxed)) {
+ 		uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+ 		uint64_t generation = record_present(context, now);
+diff --git a/src/gl_special.c b/src/gl_special.c
+index d1e4962..e9b3d27 100644
+--- a/src/gl_special.c
++++ b/src/gl_special.c
+@@ -27,6 +27,13 @@ static void t_glShaderSource(uint32_t *args, struct hres *r)
+ 	glShaderSource(A(0), (GLsizei)A(1), (const GLchar *const *)s, A(3) ? G2H(A(3)) : NULL);
+ 	free(s);
+ }
++extern GLuint glCreateShaderProgramv(GLenum, GLsizei, const GLchar *const *);
++static void t_glCreateShaderProgramv(uint32_t *args, struct hres *r)
++{
++	const void **sources = ptrs(A(2), (GLsizei)A(1));
++	RET(glCreateShaderProgramv(A(0), (GLsizei)A(1), (const GLchar *const *)sources));
++	free(sources);
++}
+ static void t_glShaderSourceARB(uint32_t *args, struct hres *r)
+ {
+ 	(void)r;
+@@ -34,6 +41,21 @@ static void t_glShaderSourceARB(uint32_t *args, struct hres *r)
+ 	glShaderSourceARB((GLhandleARB)(uintptr_t)A(0), (GLsizei)A(1), (const GLcharARB **)s, A(3) ? G2H(A(3)) : NULL);
+ 	free(s);
+ }
++extern void glGetUniformIndices(GLuint, GLsizei, const GLchar *const *, GLuint *);
++static void t_glGetUniformIndices(uint32_t *args, struct hres *r)
++{
++	const void **names = ptrs(A(2), (GLsizei)A(1));
++	glGetUniformIndices(A(0), (GLsizei)A(1), (const GLchar *const *)names, G2H(A(3)));
++	free(names);
++}
++extern void glMultiDrawElementsBaseVertex(GLenum, const GLsizei *, GLenum, const GLvoid *const *, GLsizei, const GLint *);
++static void t_glMultiDrawElementsBaseVertex(uint32_t *args, struct hres *r)
++{
++	GLsizei count = (GLsizei)A(4);
++	const void **indices = ptrs(A(3), count);
++	glMultiDrawElementsBaseVertex(A(0), G2H(A(1)), A(2), indices, count, G2H(A(5)));
++	free(indices);
++}
+ static void t_glMultiDrawElements(uint32_t *args, struct hres *r)
+ {
+ 	(void)r;
+@@ -302,8 +324,9 @@ static struct hfn gls[] = {
+ 	G("_gluProject", gluProject, "i:dddpppppp"), G("_gluUnProject", gluUnProject, "i:dddpppppp"),
+ 	G("_gluPickMatrix", gluPickMatrix, "v:ddddp"),
+ 	G("_gluErrorString", gluErrorString, "S:u"), G("_gluGetString", gluGetString, "S:u"),
+-	R("_glShaderSource", t_glShaderSource), R("_glShaderSourceARB", t_glShaderSourceARB),
+-	R("_glMultiDrawElements", t_glMultiDrawElements), R("_glMultiDrawElementsEXT", t_glMultiDrawElements),
++	R("_glShaderSource", t_glShaderSource), R("_glCreateShaderProgramv", t_glCreateShaderProgramv), R("_glShaderSourceARB", t_glShaderSourceARB),
++	R("_glMultiDrawElements", t_glMultiDrawElements), R("_glMultiDrawElementsBaseVertex", t_glMultiDrawElementsBaseVertex),
++	R("_glGetUniformIndices", t_glGetUniformIndices), R("_glMultiDrawElementsEXT", t_glMultiDrawElements),
+ 	R("_glTransformFeedbackVaryingsEXT", t_glTransformFeedbackVaryingsEXT),
+ 	R("_glTransformFeedbackVaryings", t_glTransformFeedbackVaryings),
+ 	R("_glGetAttachedObjectsARB", t_glGetAttachedObjectsARB),
+diff --git a/src/legacy.m b/src/legacy.m
+index 0ae36b4..7b86388 100644
+--- a/src/legacy.m
++++ b/src/legacy.m
+@@ -20,6 +20,8 @@
+ #include <poll.h>
+ #include <net/if.h>
+ #include <arpa/inet.h>
++#include <resolv.h>
++#include <stddef.h>
+ #include <sys/uio.h>
+ #include <sys/time.h>
+ #include <sys/utsname.h>
+@@ -72,6 +74,53 @@ static void init_tzname(g32 a)
+ 	U32(a + 4) = gstrdup(tzname[1]);
+ }
+ 
++// The legacy libresolv data import is an i386 struct, not a host pointer.
++// Project its public prefix; host-private resolver state never leaves the host.
++struct guest_resolver {
++	int32_t retrans, retry;
++	uint32_t options;
++	int32_t nscount;
++	struct sockaddr_in nsaddr_list[MAXNS];
++	uint16_t id, alignment;
++	g32 dnsrch[MAXDNSRCH + 1];
++	char defdname[256];
++	uint8_t remainder[160];
++};
++_Static_assert(offsetof(struct guest_resolver, dnsrch) == 0x44, "i386 resolver search list");
++_Static_assert(sizeof(struct guest_resolver) == 512, "i386 resolver state size");
++
++static pthread_once_t resolver_once = PTHREAD_ONCE_INIT;
++static int resolver_error;
++
++static void snapshot_resolver(void)
++{
++	struct guest_resolver *guest = G2H(host_lookup("__res"));
++	struct __res_state native = {0};
++	if (res_ninit(&native) != 0) {
++		resolver_error = errno ? errno : EIO;
++		res_ndestroy(&native);
++		return;
++	}
++	guest->retrans = native.retrans;
++	guest->retry = native.retry;
++	guest->nscount = native.nscount;
++	memcpy(guest->nsaddr_list, native.nsaddr_list, sizeof guest->nsaddr_list);
++	guest->id = native.id;
++	memcpy(guest->defdname, native.defdname, sizeof guest->defdname);
++	for (size_t i = 0; i < MAXDNSRCH && native.dnsrch[i]; i++)
++		guest->dnsrch[i] = gstrdup(native.dnsrch[i]);
++	uint32_t options = (uint32_t)native.options;
++	res_ndestroy(&native);
++	__atomic_store_n(&guest->options, options, __ATOMIC_RELEASE);
++}
++
++static void t_res_init(uint32_t *args, struct hres *r)
++{
++	pthread_once(&resolver_once, snapshot_resolver);
++	if (resolver_error) errno = resolver_error;
++	RET(resolver_error ? -1 : 0);
++}
++
+ // ---- libc odds and ends ---------------------------------------------------------
+ static const char *w_nl_langinfo(int item) { return nl_langinfo(item); }
+ static const char *w_strsignal(int s) { return strsignal(s); }
+@@ -1405,6 +1454,8 @@ static struct hfn legacy_fns[] = {
+ 	R("_catopen", t_catopen), R("_catgets", t_catgets), R("_catclose", t_catclose),
+ 	R("_newlocale", t_newlocale), R("_uselocale", t_uselocale), R("_freelocale", t_freelocale),
+ 	D("_kCFPreferencesCurrentApplication", 4, init_cfprefs_app), D("_in6addr_any", 16, init_in6addr_any),
++	D("__res", sizeof(struct guest_resolver), NULL), R("_res_9_init", t_res_init),
++	G("_inet_aton", inet_aton, "i:pp"), G("_if_indextoname", if_indextoname, "p:up"),
+ 	G("_inet_pton", w_inet_pton, "i:ipp"), R("_inet_ntop", t_inet_ntop), G("_if_nametoindex", w_if_nametoindex, "u:p"),
+ 	G("_socketpair", w_socketpair, "i:iiip"), G("_socketpair$UNIX2003", w_socketpair, "i:iiip"),
+ 	G("_sem_init", w_sem_init, "i:piu"), G("_sem_wait", w_sem_wait, "i:p"), G("_sem_wait$UNIX2003", w_sem_wait, "i:p"),
+@@ -1469,4 +1520,83 @@ static struct hfn legacy_fns[] = {
+ 	G("_CGColorSpaceCreateWithPlatformColorSpace", w_CGColorSpaceCreateWithPlatformColorSpace, "o:p"),
+ };
+ 
+-void thunks_legacy_init(void) { REGISTER(legacy_fns); }
++// The standard ICU callbacks run inside native ICU. Its converter argument
++// structures contain native pointers, so the guest sees callable IDs only.
++typedef void (*icu_set_callback)(void *, void *, const void *, void **, const void **, int32_t *);
++static icu_set_callback icu_set_from, icu_set_to;
++
++static void t_icu_callback_marker(uint32_t *args, struct hres *r)
++{
++	die("direct guest call to ICU conversion callback");
++}
++
++static struct hfn icu_callbacks[] = {
++	R("_UCNV_FROM_U_CALLBACK_SKIP", t_icu_callback_marker),
++	R("_UCNV_FROM_U_CALLBACK_STOP", t_icu_callback_marker),
++	R("_UCNV_FROM_U_CALLBACK_SUBSTITUTE", t_icu_callback_marker),
++	R("_UCNV_FROM_U_CALLBACK_ESCAPE", t_icu_callback_marker),
++	R("_UCNV_TO_U_CALLBACK_SKIP", t_icu_callback_marker),
++	R("_UCNV_TO_U_CALLBACK_STOP", t_icu_callback_marker),
++	R("_UCNV_TO_U_CALLBACK_SUBSTITUTE", t_icu_callback_marker),
++	R("_UCNV_TO_U_CALLBACK_ESCAPE", t_icu_callback_marker),
++};
++static void *icu_callbacks_host[sizeof icu_callbacks / sizeof icu_callbacks[0]];
++
++static void set_icu_callback(const uint32_t *args, icu_set_callback set, size_t first)
++{
++	int32_t *status = A(5) ? G2H(A(5)) : NULL;
++	if (!status || *status > 0) return;
++	const size_t last = first + 4;
++	for (size_t i = first; i < last; ++i) {
++		if (!A(1) || icu_callbacks[i].addr != A(1) || !icu_callbacks_host[i]) continue;
++		void *old = NULL;
++		const void *context = NULL;
++		set(hobj_unwrap(A(0)), icu_callbacks_host[i], hobj_unwrap(A(2)),
++		    A(3) ? &old : NULL, A(4) ? &context : NULL, status);
++		if (*status > 0) return;
++		if (A(3)) {
++			g32 callback = 0;
++			for (size_t j = first; j < last; ++j)
++				if (old && old == icu_callbacks_host[j]) callback = hfn_stub(&icu_callbacks[j]);
++			U32(A(3)) = callback;
++		}
++		if (A(4)) U32(A(4)) = hobj_wrap((void *)context);
++		return;
++	}
++	*status = 1; // U_ILLEGAL_ARGUMENT_ERROR: unsupported guest action
++}
++
++static void t_icu_set_from(uint32_t *args, struct hres *r) { set_icu_callback(args, icu_set_from, 0); }
++static void t_icu_set_to(uint32_t *args, struct hres *r) { set_icu_callback(args, icu_set_to, 4); }
++
++static struct hfn icu_converters[] = {
++	G("_ucnv_convert", NULL, "i:pppipip"),
++	G("_ucnv_open", NULL, "o:pp"),
++	G("_ucnv_close", NULL, "v:o"),
++	G("_ucnv_fromUChars", NULL, "i:opipip"),
++	G("_ucnv_toUChars", NULL, "i:opipip"),
++	G("_ucnv_setFallback", NULL, "v:oB"),
++	G("_ucnv_setSubstChars", NULL, "v:opip"),
++};
++
++void thunks_legacy_init(void)
++{
++	REGISTER(legacy_fns);
++	void *icu = dlopen("/usr/lib/libicucore.A.dylib", RTLD_LAZY | RTLD_LOCAL | RTLD_FIRST);
++	if (!icu) return;
++	icu_set_from = dlsym(icu, "ucnv_setFromUCallBack");
++	icu_set_to = dlsym(icu, "ucnv_setToUCallBack");
++	static struct hfn from = R("_ucnv_setFromUCallBack", t_icu_set_from);
++	static struct hfn to = R("_ucnv_setToUCallBack", t_icu_set_to);
++	if (icu_set_from) thunk_register(&from, 1);
++	if (icu_set_to) thunk_register(&to, 1);
++	for (size_t i = 0; i < sizeof icu_callbacks / sizeof icu_callbacks[0]; ++i) {
++		icu_callbacks_host[i] = dlsym(icu, icu_callbacks[i].name + 1);
++		if (icu_callbacks_host[i]) thunk_register(&icu_callbacks[i], 1);
++	}
++	for (size_t i = 0; i < sizeof icu_converters / sizeof icu_converters[0]; ++i) {
++		struct hfn *entry = &icu_converters[i];
++		entry->fn = dlsym(icu, entry->name + 1);
++		if (entry->fn) thunk_register(entry, 1);
++	}
++}
+diff --git a/src/libc2.c b/src/libc2.c
+index 62d1e78..33b8301 100644
+--- a/src/libc2.c
++++ b/src/libc2.c
+@@ -1,3 +1,5 @@
++#include <net/if.h>
++#include <fnmatch.h>
+ // More libSystem: scanf, files, stat, processes, iconv, ctype, math,
+ // signals (ignored for now), and Mach/launchd calls the game only uses for
+ // crash reporting.
+@@ -332,8 +334,8 @@ static void t_opendir(uint32_t *args, struct hres *r)
+ 	for (int i = 1; i < 1024; i++)
+ 		if (!dirs[i]) {
+ 			dirs[i] = d;
+-			g32 g = gcalloc(1, 264 + 8);
+-			*(uint32_t *)G2H(g + 264) = (uint32_t)i;
++			g32 g = gcalloc(1, sizeof(struct dirent) + 4);
++			*(uint32_t *)G2H(g + sizeof(struct dirent)) = (uint32_t)i;
+ 			RET(g);
+ 			return;
+ 		}
+@@ -342,7 +344,7 @@ static void t_opendir(uint32_t *args, struct hres *r)
+ }
+ static void t_readdir(uint32_t *args, struct hres *r)
+ {
+-	DIR *d = dirs[*(uint32_t *)G2H(A(0) + 264)];
++	DIR *d = dirs[*(uint32_t *)G2H(A(0) + sizeof(struct dirent))];
+ 	struct dirent *e = readdir(d);
+ 	if (!e) { RET(0); return; }
+ 	uint8_t *g = G2H(A(0));
+@@ -354,9 +356,29 @@ static void t_readdir(uint32_t *args, struct hres *r)
+ 	g[8 + g[7]] = 0;
+ 	RET(A(0));
+ }
++// The INODE64 ABI uses fixed-width members and the same 1048-byte layout.
++_Static_assert(sizeof(struct dirent) == 1048 && offsetof(struct dirent, d_name) == 21,
++	"Darwin INODE64 dirent layout");
++
++static void t_readdir64(uint32_t *args, struct hres *r)
++{
++	struct dirent *entry = readdir(dirs[*(uint32_t *)G2H(A(0) + sizeof(struct dirent))]);
++	if (entry) memcpy(G2H(A(0)), entry, entry->d_reclen);
++	RET(entry ? A(0) : 0);
++}
++
++static void t_readdir_r64(uint32_t *args, struct hres *r)
++{
++	DIR *directory = dirs[*(uint32_t *)G2H(A(0) + sizeof(struct dirent))];
++	struct dirent *entry;
++	int result = readdir_r(directory, G2H(A(1)), &entry);
++	*(g32 *)G2H(A(2)) = !result && entry ? A(1) : 0;
++	RET(result);
++}
++
+ static void t_closedir(uint32_t *args, struct hres *r)
+ {
+-	uint32_t i = *(uint32_t *)G2H(A(0) + 264);
++	uint32_t i = *(uint32_t *)G2H(A(0) + sizeof(struct dirent));
+ 	int rc = closedir(dirs[i]);
+ 	dirs[i] = NULL;
+ 	gfree(A(0));
+@@ -579,7 +601,7 @@ static void t_assert_rtn(uint32_t *args, struct hres *r)
+ 
+ static void t_readdir_r(uint32_t *args, struct hres *r)	// (dir, entry, result *)
+ {
+-	DIR *d = dirs[*(uint32_t *)G2H(A(0) + 264)];
++	DIR *d = dirs[*(uint32_t *)G2H(A(0) + sizeof(struct dirent))];
+ 	struct dirent *e = readdir(d);
+ 	if (!e) { *(g32 *)G2H(A(2)) = 0; RET(0); return; }
+ 	uint8_t *g = G2H(A(1));
+@@ -592,7 +614,7 @@ static void t_readdir_r(uint32_t *args, struct hres *r)	// (dir, entry, result *
+ 	*(g32 *)G2H(A(2)) = A(1);
+ 	RET(0);
+ }
+-static void t_rewinddir(uint32_t *args, struct hres *r) { (void)r; rewinddir(dirs[*(uint32_t *)G2H(A(0) + 264)]); }
++static void t_rewinddir(uint32_t *args, struct hres *r) { (void)r; rewinddir(dirs[*(uint32_t *)G2H(A(0) + sizeof(struct dirent))]); }
+ 
+ g32 mac32_tlv_addr(g32 desc);	// macho.c
+ 
+@@ -623,10 +645,13 @@ static int w_TIAssignIf64(int64_t *p, int64_t v, int64_t cmp)
+ 	return __atomic_compare_exchange_n(p, &cmp, v, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+ }
+ 
++extern int showdown_eon_patch_active(void);
++
+ static int w_task_set_exception_ports(mach_port_t task, exception_mask_t mask, mach_port_t port,
+ 				     exception_behavior_t behavior, thread_state_flavor_t flavor)
+ {
+ 	if (task != mach_task_self()) return KERN_INVALID_ARGUMENT;
++	if (showdown_eon_patch_active() && getenv("MAC32_TRACE_EON_FAULT")) return KERN_SUCCESS;
+ 	return task_set_exception_ports(task, mask, port, behavior, flavor);
+ }
+ 
+@@ -679,7 +704,30 @@ static void t_mach_vm_region(uint32_t *args, struct hres *r)
+ 	RET(KERN_INVALID_ADDRESS);
+ }
+ 
++struct guest_if_nameindex { uint32_t index; g32 name; };
++
++static void t_if_nameindex(uint32_t *args, struct hres *r)
++{
++	struct if_nameindex *native = if_nameindex();
++	if (!native) { RET(0); return; }
++	size_t count = 0;
++	while (native[count].if_index && native[count].if_name) count++;
++	g32 address = gcalloc(1, (count + 1) * sizeof(struct guest_if_nameindex) + count * IF_NAMESIZE);
++	struct guest_if_nameindex *entries = G2H(address);
++	g32 name = address + (count + 1) * sizeof(*entries);
++	for (size_t i = 0; i < count; i++, name += IF_NAMESIZE) {
++		entries[i] = (struct guest_if_nameindex){native[i].if_index, name};
++		strlcpy(G2H(name), native[i].if_name, IF_NAMESIZE);
++	}
++	if_freenameindex(native);
++	RET(address);
++}
++
++static void t_if_freenameindex(uint32_t *args, struct hres *r) { gfree(A(0)); }
++
+ static struct hfn libc2[] = {
++	G("_fnmatch", fnmatch, "i:ppi"),
++	R("_if_nameindex", t_if_nameindex), R("_if_freenameindex", t_if_freenameindex),
+ 	R("_sscanf", t_sscanf), R("_vsscanf", t_vsscanf), R("_fscanf", t_fscanf),
+ 	R("_stat", t_stat), R("_lstat", t_lstat), R("_fstat", t_fstat),
+ 	R("_stat$INODE64", t_stat64), R("_lstat$INODE64", t_lstat64), R("_fstat$INODE64", t_fstat64),
+@@ -689,7 +737,7 @@ static struct hfn libc2[] = {
+ 	G("_read", w_read, "i:ipu"), G("_write", w_write, "i:ipu"),
+ 	G("_pread", w_pread, "i:ipul"), G("_pwrite", w_pwrite, "i:ipul"),
+ 	G("_lseek", w_lseek, "l:ili"), G("_ftruncate", w_ftruncate, "i:il"),
+-	G("_access", access, "i:pi"), G("_chdir", chdir, "i:p"), G("_mkdir", mkdir, "i:pi"),
++	G("_truncate", truncate, "i:pl"), G("_access", access, "i:pi"), G("_chdir", chdir, "i:p"), G("_mkdir", mkdir, "i:pi"),
+ 	G("_rmdir", rmdir, "i:p"), G("_rename", rename, "i:pp"), G("_remove", remove, "i:p"),
+ 	G("_dup", dup, "i:i"), G("_dup2", dup2, "i:ii"), G("_pipe", pipe, "i:p"),
+ 	G("_fchmod", fchmod, "i:ii"), G("_chmod", chmod, "i:pi"), G("_ioctl", ioctl, "i:iup"),
+@@ -698,6 +746,8 @@ static struct hfn libc2[] = {
+ 	R("_getcwd", t_getcwd), R("_realpath", t_realpath),
+ 	R("_opendir", t_opendir), R("_readdir", t_readdir), R("_readdir_r", t_readdir_r), R("_rewinddir", t_rewinddir), R("_rewinddir$UNIX2003", t_rewinddir), R("_closedir", t_closedir),
+ 	R("_opendir$INODE64", t_opendir), R("_closedir$INODE64", t_closedir),
++	R("_opendir$INODE64$UNIX2003", t_opendir), R("_readdir$INODE64", t_readdir64),
++	R("_readdir_r$INODE64", t_readdir_r64),
+ 	G("_fork", fork, "i:"), G("_getppid", getppid, "i:"), G("_setsid", setsid, "i:"),
+ 	R("_execvp", t_execvp), R("_execv", t_execv), R("_execve", t_execve),
+ 	G("_system", system, "i:p"), R("_popen", t_popen), R("_pclose", t_pclose),
+@@ -738,6 +788,7 @@ static struct hfn libc2[] = {
+ 	// Mach / launchd: the game uses these for crash reporting and Steam IPC
+ 	D("_mach_task_self_", 4, init_task_self), D("_bootstrap_port", 4, init_bootstrap),
+ 	G("_task_info", w_task_info, "i:uipp"),
++	G("_thread_info", thread_info, "i:uipp"),
+ 	G("_task_get_exception_ports", task_get_exception_ports, "i:uuppppp"),
+ 	G("_task_set_exception_ports", w_task_set_exception_ports, "i:uuuii"),
+ 	R("_mach_vm_region", t_mach_vm_region),
+diff --git a/src/objc.m b/src/objc.m
+index 1fb3290..b9d0a48 100644
+--- a/src/objc.m
++++ b/src/objc.m
+@@ -569,9 +569,21 @@ static int ui_on_main(id target, const char *sel)
+ 	return 0;
+ }
+ 
++extern int showdown_eon_patch_active(void);
++
+ static void call_host(id target, Class super_cls, SEL hsel, const char *selname,
+ 		      const uint32_t *ga, struct hres *r, g32 sret)
+ {
++	if (showdown_eon_patch_active() && ![NSThread isMainThread] &&
++	    (!strcmp(selname, "setView:") || !strcmp(selname, "update")) &&
++	    [target isKindOfClass:[NSOpenGLContext class]]) {
++		// Updating the AppKit drawable must run on the main thread. Keep
++		// the rendering context current on the caller rather than moving it.
++		dispatch_sync(dispatch_get_main_queue(), ^{
++			call_host(target, super_cls, hsel, selname, ga, r, sret);
++		});
++		return;
++	}
+ 	if (!strcmp(selname, "windowRef") && [target isKindOfClass:[NSWindow class]]) {
+ 		r->rax = hobj_wrap(target);
+ 		return;
+@@ -581,6 +593,13 @@ static void call_host(id target, Class super_cls, SEL hsel, const char *selname,
+ 		gl_last_context = CGLGetCurrentContext();
+ 		return;
+ 	}
++	if (!strcmp(selname, "flushBuffer") && [target isKindOfClass:[NSOpenGLContext class]]) {
++		NSOpenGLContext *context = target;
++		[context flushBuffer];
++		extern void record_benchmark_present(CGLContextObj context);
++		record_benchmark_present([context CGLContextObj]);
++		return;
++	}
+ 	// +[ProgramApp sharedApplication] after mac32 made a plain NSApp (see
+ 	// mac32_early_app): give that object the program's class, so its
+ 	// sendEvent: and other overrides run (NSValveApplication, SDLApplication).
+@@ -994,6 +1013,18 @@ static void msgsend(uint32_t *a, struct hres *r, int kind)
+ 	g32 imp = gc ? find_imp(gc, sel, classmethod, NULL) : 0;
+ 	if (!imp && gc && !classmethod && !supcls && synth_property(gc, objc_unwrap(self), sel, ga, r)) return;
+ 	if (!imp && !gc && !supcls) imp = host_category_imp(objc_unwrap(self), sel);
++	// eON uses performSelector: as an untyped call to a guest getter that
++	// returns a C pointer. Let the guest keep that raw pointer in eax; the
++	// host's performSelector: signature would otherwise treat it as an id.
++	if (showdown_eon_patch_active() && !imp && gc && !classmethod && kind == K_NORMAL && ga[0] &&
++	    !strcmp(sel, "performSelector:") && !strcmp(gc->name, "eON_CustomWindow") &&
++	    !strcmp(G2H(ga[0]), "eonWindowData")) {
++		g32 getter = find_imp(gc, "eonWindowData", 0, NULL);
++		if (getter) {
++			r->rax = gcall(getter, 2, self, ga[0]);
++			return;
++		}
++	}
+ 	if (imp) {
+ 		uint32_t v[24];
+ 		int k = 0;
+@@ -1917,7 +1948,8 @@ static struct hfn objc_fns[] = {
+ 	R("_objc_msgSendSuper_stret", t_msgSendSuper_stret),
+ 	R("_objc_enumerationMutation", t_enum_mutation),
+ 	R("_objc_setProperty", t_objc_setProperty), R("_objc_getProperty", t_objc_getProperty),
+-	R("_NSClassFromString", t_NSClassFromString), R("_NSRunAlertPanel", t_NSRunAlertPanel), R("_NSLog", t_NSLog),
++	G("_NSFullUserName", NSFullUserName, "o:"),
++	R("_NSClassFromString", t_NSClassFromString), R("_NSRunAlertPanel", t_NSRunAlertPanel), R("_NSRunInformationalAlertPanel", t_NSRunAlertPanel), R("_NSLog", t_NSLog),
+ 	R("_NSSetUncaughtExceptionHandler", t_NSSetUncaughtExceptionHandler),
+ 	D("_NSApp", 4, init_nsapp), D("_NSDefaultRunLoopMode", 4, init_runloopmode),
+ 	D("___CFConstantStringClassReference", 32, init_cfconst),
+diff --git a/src/patches.c b/src/patches.c
+index a2baa6b..9eceb6c 100644
+--- a/src/patches.c
++++ b/src/patches.c
+@@ -8,12 +8,14 @@
+ extern const struct guest_patch patch_source2024_vguimatsurface, patch_css2024_launcher;
+ extern const struct guest_patch patch_dirt3_2015_version;
+ extern const struct guest_patch patch_grid2_version, patch_cmr_mono_gc;
++extern const struct guest_patch patch_showdown_eon;
+ static const struct guest_patch *const all[] = {
+ 	&patch_source2024_vguimatsurface,
+ 	&patch_css2024_launcher,
+ 	&patch_dirt3_2015_version,
+ 	&patch_grid2_version,
+ 	&patch_cmr_mono_gc,
++	&patch_showdown_eon,
+ };
+ 
+ int patch_jump(struct image *img, const char *fn, struct hfn *h)

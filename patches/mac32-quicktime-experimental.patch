@@ -1,0 +1,1938 @@
+diff --git a/Makefile b/Makefile
+index b5376ec..d3b1a6a 100644
+--- a/Makefile
++++ b/Makefile
+@@ -5,7 +5,7 @@ CFLAGS = -arch x86_64 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-deprecated
+ LDFLAGS = -arch x86_64 -lffi -lcurl -liconv -licucore -lz -lresolv -framework Foundation -framework AppKit -framework WebKit -framework CoreServices -framework Carbon -framework AVFoundation -framework CoreMedia \
+           -framework IOKit -framework GameController -framework CoreHaptics -framework OpenGL -framework OpenCL -framework ApplicationServices -framework ImageIO -framework CFNetwork -framework SystemConfiguration -framework CoreText -framework AudioToolbox -framework CoreAudio -framework OpenAL -framework CoreVideo -framework UniformTypeIdentifiers -framework Carbon -framework Security -framework QuartzCore -framework CoreMIDI -framework AudioUnit -Wl,-pagezero_size,0x1000 -Wl,-no_pie -Wl,-image_base,0x200000000 \
+           -Wl,-segaddr,__RESERVE,0x1000 -Wl,-segprot,__RESERVE,rwx,---
+-SRC = src/main.c src/lowmem.c src/cpu.c src/thunks.c src/libc.c src/malloc_zones.c src/format.c src/aio_bridge.c src/media_bridge.c \
++SRC = src/main.c src/lowmem.c src/cpu.c src/thunks.c src/libc.c src/malloc_zones.c src/format.c src/aio_bridge.c src/media_bridge.c src/qtkit.m \
+       src/pthread.c src/cxx.c src/libc2.c src/objc.m src/apple.m src/apple2.m src/dirt3_input.m src/dirt3_gamepad.m src/dirt3_window_mode.c src/dirt3_bluetooth_input.m src/legacy.m src/legacy_crypto.c src/cg_thunks.c src/cf_thunks.c src/cf_streams.c src/apple_events.c src/carbon_windows.m src/carbon_thunks.c src/patches.c src/srcfont.m src/quickdraw.m src/launcher.m src/gl_thunks.c src/gl_special.c src/dirt3_overlay.m src/dirt3_force_feedback.m src/dirt3_adaptive_triggers.m src/libc3.c src/ats.m src/steam.c src/steam_ifaces.c src/zlib.c src/audio.c src/opencl_bridge.c src/sndmgr.c src/openal.c src/macho.c $(wildcard patches/*.c) src/tramp.s src/invoke.s src/reserve.s
+ OBJ = $(patsubst patches/%,build/patches/%.o,$(patsubst src/%,build/%.o,$(SRC)))
+ 
+diff --git a/src/apple.m b/src/apple.m
+index 1e88dfa..41c10ba 100644
+--- a/src/apple.m
++++ b/src/apple.m
+@@ -863,6 +863,100 @@ KEY(kCFProxyTypeKey) KEY(kCFProxyTypeNone) KEY(kCFProxyUsernameKey)
+ #define DKEY(sym) D("_" #sym, 4, init_##sym)
+ 
+ extern CGLError dirt3_flush_drawable(CGLContextObj context);
++
++static OSStatus w_GetThemeFont(ThemeFontID font, ScriptCode script, unsigned char *name,
++	SInt16 *size, Style *style)
++{
++	static const CTFontUIFontType types[] = {
++		[kThemeSystemFont] = kCTFontUIFontSystem,
++		[kThemeSmallSystemFont] = kCTFontUIFontSmallSystem,
++		[kThemeSmallEmphasizedSystemFont] = kCTFontUIFontSmallEmphasizedSystem,
++		[kThemeViewsFont] = kCTFontUIFontViews,
++		[kThemeEmphasizedSystemFont] = kCTFontUIFontEmphasizedSystem,
++		[kThemeApplicationFont] = kCTFontUIFontApplication,
++		[kThemeLabelFont] = kCTFontUIFontLabel,
++		[kThemeMenuTitleFont] = kCTFontUIFontMenuTitle,
++		[kThemeMenuItemFont] = kCTFontUIFontMenuItem,
++		[kThemeMenuItemMarkFont] = kCTFontUIFontMenuItemMark,
++		[kThemeMenuItemCmdKeyFont] = kCTFontUIFontMenuItemCmdKey,
++		[kThemeWindowTitleFont] = kCTFontUIFontWindowTitle,
++		[kThemePushButtonFont] = kCTFontUIFontPushButton,
++		[kThemeUtilityWindowTitleFont] = kCTFontUIFontUtilityWindowTitle,
++		[kThemeAlertHeaderFont] = kCTFontUIFontAlertHeader,
++		[kThemeToolbarFont] = kCTFontUIFontToolbar,
++		[kThemeMiniSystemFont] = kCTFontUIFontMiniSystem,
++	};
++	if (font >= sizeof types / sizeof types[0] || !types[font] || !size || !style) return paramErr;
++	if (script != smSystemScript && script != smRoman) return unimpErr;
++	CTFontRef native = CTFontCreateUIFontForLanguage(types[font], 0, NULL);
++	if (!native) return paramErr;
++	Boolean named = true;
++	if (name) {
++		CFStringRef family = CTFontCopyFamilyName(native);
++		named = CFStringGetPascalString(family, name, 256, kCFStringEncodingMacRoman);
++		CFRelease(family);
++	}
++	if (named) {
++		CTFontSymbolicTraits traits = CTFontGetSymbolicTraits(native);
++		*size = (SInt16)lround(CTFontGetSize(native));
++		*style = (traits & kCTFontBoldTrait ? bold : 0) |
++			(traits & kCTFontItalicTrait ? italic : 0);
++	}
++	CFRelease(native);
++	return named ? noErr : paramErr;
++}
++
++struct cgl_lock {
++	CGLContextObj context;
++	unsigned depth;
++	struct cgl_lock *next;
++};
++
++static _Thread_local struct cgl_lock *cgl_locks;
++
++static struct cgl_lock **cgl_lock_slot(CGLContextObj context)
++{
++	struct cgl_lock **slot = &cgl_locks;
++	while (*slot && (*slot)->context != context) slot = &(*slot)->next;
++	return slot;
++}
++
++int mac32_cgl_lock_held(CGLContextObj context)
++{
++	return *cgl_lock_slot(context) != NULL;
++}
++
++static CGLError w_CGLLockContext(CGLContextObj context)
++{
++	if (!context) return CGLLockContext(context);
++	struct cgl_lock **slot = cgl_lock_slot(context);
++	struct cgl_lock *lock = *slot;
++	if (!lock) {
++		lock = calloc(1, sizeof *lock);
++		if (!lock) return kCGLBadAlloc;
++		lock->context = context;
++	}
++	CGLError status = CGLLockContext(context);
++	if (status == kCGLNoError) {
++		lock->depth++;
++		*slot = lock;
++	} else if (!*slot) {
++		free(lock);
++	}
++	return status;
++}
++
++static CGLError w_CGLUnlockContext(CGLContextObj context)
++{
++	CGLError status = CGLUnlockContext(context);
++	struct cgl_lock **slot = cgl_lock_slot(context);
++	struct cgl_lock *lock = *slot;
++	if (status == kCGLNoError && lock && --lock->depth == 0) {
++		*slot = lock->next;
++		free(lock);
++	}
++	return status;
++}
+ extern CGLError dirt3_destroy_cgl_context(CGLContextObj context);
+ 
+ static int w_CGLSetCurrentContext(CGLContextObj c) { if (c) gl_last_context = c; return CGLSetCurrentContext(c); }
+@@ -1109,8 +1203,9 @@ static struct hfn apple[] = {
+ 	G("_CGLGetParameter", CGLGetParameter, "i:oup"),
+ 	G("_CGLDescribeRenderer", CGLDescribeRenderer, "i:oiup"),
+ 	G("_CGLFlushDrawable", dirt3_flush_drawable, "i:o"),
+-	G("_CGLLockContext", CGLLockContext, "i:o"),
+-	G("_CGLUnlockContext", CGLUnlockContext, "i:o"),
++	G("_CGLLockContext", w_CGLLockContext, "i:o"),
++	G("_GetThemeFont", w_GetThemeFont, "i:uippp"),
++	G("_CGLUnlockContext", w_CGLUnlockContext, "i:o"),
+ };
+ 
+ void thunks_dirt3_force_feedback_init(void);
+diff --git a/src/apple2.m b/src/apple2.m
+index 95999b0..06d0846 100644
+--- a/src/apple2.m
++++ b/src/apple2.m
+@@ -257,6 +257,7 @@ static int w_CGSSetGlobalHotKeyOperatingMode(uint32_t c, int m) { return CGSSetG
+ // ---- CoreVideo ----------------------------------------------------------------------
+ static void t_CVDisplayLinkCreateWithCGDisplay(uint32_t *args, struct hres *r)
+ {
++	if (!A(1)) { RET(kCVReturnInvalidArgument); return; }
+ 	CVDisplayLinkRef l = NULL;
+ 	CVReturn rc = CVDisplayLinkCreateWithCGDisplay(A(0), &l);
+ 	U32(A(1)) = hobj_wrap(l);
+@@ -274,6 +275,34 @@ static void t_CVDisplayLinkGetNominalOutputVideoRefreshPeriod(uint32_t *args, st
+ }
+ static void w_CVDisplayLinkRelease(CVDisplayLinkRef l) { CVDisplayLinkRelease(l); }
+ 
++static CVReturn call_display_link(CVDisplayLinkRef link, const CVTimeStamp *now,
++	const CVTimeStamp *output, CVOptionFlags input_flags, CVOptionFlags *output_flags, void *context)
++{
++	_Static_assert(sizeof(CVTimeStamp) == 80 && offsetof(CVTimeStamp, flags) == 64 &&
++		offsetof(CVTimeStamp, hostTime) == 16, "i386 CVTimeStamp layout");
++	_Static_assert(sizeof(CVOptionFlags) == 8, "i386 CVOptionFlags layout");
++	uint64_t refcon = (uintptr_t)context;
++	g32 stamps = gmalloc(2 * sizeof(CVTimeStamp) + sizeof(CVOptionFlags));
++	if (!stamps) return kCVReturnAllocationFailed;
++	g32 output_stamp = stamps + sizeof(CVTimeStamp);
++	g32 flags = output_stamp + sizeof(CVTimeStamp);
++	memcpy(G2H(stamps), now, sizeof *now);
++	memcpy(G2H(output_stamp), output, sizeof *output);
++	if (output_flags) memset(G2H(flags), 0, sizeof *output_flags);
++	CVReturn status = (CVReturn)gcall((g32)(refcon >> 32), 7, hobj_wrap(link),
++		stamps, output_stamp, (uint32_t)input_flags, (uint32_t)(input_flags >> 32),
++		output_flags ? flags : 0, (g32)refcon);
++	if (output_flags) memcpy(output_flags, G2H(flags), sizeof *output_flags);
++	gfree(stamps);
++	return status;
++}
++
++static CVReturn w_CVDisplayLinkSetOutputCallback(CVDisplayLinkRef link, g32 callback, g32 context)
++{
++	void *refcon = (void *)(uintptr_t)(((uint64_t)callback << 32) | context);
++	return CVDisplayLinkSetOutputCallback(link, callback ? call_display_link : NULL, refcon);
++}
++
+ // ---- IOKit -----------------------------------------------------------------------------
+ // Forward device and value callbacks using the original guest calling convention.
+ static void w_IOHIDManagerSetDeviceMatchingMultiple(IOHIDManagerRef m, CFArrayRef a) { IOHIDManagerSetDeviceMatchingMultiple(m, a); }
+@@ -585,6 +614,10 @@ static struct hfn apple2_fns[] = {
+ 	G("_CGSSetGlobalHotKeyOperatingMode", w_CGSSetGlobalHotKeyOperatingMode, "i:ui"),
+ 
+ 	R("_CVDisplayLinkCreateWithCGDisplay", t_CVDisplayLinkCreateWithCGDisplay),
++	G("_CVDisplayLinkSetCurrentCGDisplay", CVDisplayLinkSetCurrentCGDisplay, "i:ou"),
++	G("_CVDisplayLinkSetOutputCallback", w_CVDisplayLinkSetOutputCallback, "i:ouu"),
++	G("_CVDisplayLinkStart", CVDisplayLinkStart, "i:o"),
++	G("_CVDisplayLinkStop", CVDisplayLinkStop, "i:o"),
+ 	R("_CVDisplayLinkGetNominalOutputVideoRefreshPeriod", t_CVDisplayLinkGetNominalOutputVideoRefreshPeriod),
+ 	G("_CVDisplayLinkRelease", w_CVDisplayLinkRelease, "v:o"),
+ 
+diff --git a/src/audio.c b/src/audio.c
+index 3f4f42d..57766bb 100644
+--- a/src/audio.c
++++ b/src/audio.c
+@@ -581,6 +581,8 @@ static void t_OpenComponent(uint32_t *args, struct hres *r)
+ static void t_CloseComponent(uint32_t *args, struct hres *r)
+ {
+ 	if (!A(0)) { RET(-50); return; }
++	extern int quicktime_close_graphics_component(g32 handle);
++	if (quicktime_close_graphics_component(A(0))) { RET(0); return; }
+ 	AudioUnit u = hobj_unwrap(A(0));
+ 	AudioOutputUnitStop(u);
+ 	OSStatus s = AudioComponentInstanceDispose(u);
+diff --git a/src/carbon_windows.m b/src/carbon_windows.m
+index 01a4e93..67fb471 100644
+--- a/src/carbon_windows.m
++++ b/src/carbon_windows.m
+@@ -8,10 +8,20 @@
+ 
+ // HIToolbox still exports these for x86_64 even though the SDK hides the declarations.
+ extern OSStatus GetWindowBounds(WindowRef, WindowRegionCode, Rect *);
++extern OSStatus SetWindowBounds(WindowRef, WindowRegionCode, const Rect *);
+ extern EventTargetRef GetWindowEventTarget(WindowRef);
+ extern OSStatus CopyWindowTitleAsCFString(WindowRef, CFStringRef *);
+ extern OSStatus SetWindowTitleWithCFString(WindowRef, CFStringRef);
+ extern Boolean IsWindowVisible(WindowRef);
++extern Boolean IsWindowCollapsed(WindowRef);
++extern OSStatus GetWindowAttributes(WindowRef, WindowAttributes *);
++extern OSStatus CollapseWindow(WindowRef, Boolean);
++extern OSStatus CreateWindowGroup(WindowGroupAttributes, WindowGroupRef *);
++extern WindowGroupRef GetWindowGroupOfClass(WindowClass);
++extern WindowGroupRef GetWindowGroup(WindowRef);
++extern OSStatus GetWindowGroupLevel(WindowGroupRef, SInt32 *);
++extern OSStatus SetWindowGroupLevel(WindowGroupRef, SInt32);
++extern OSStatus SetWindowGroup(WindowRef, WindowGroupRef);
+ extern void ShowWindow(WindowRef);
+ extern void HideWindow(WindowRef);
+ extern void DisposeWindow(WindowRef);
+@@ -27,6 +37,7 @@ extern OSStatus HIViewAddSubview(HIViewRef, HIViewRef);
+ extern OSStatus HIViewGetBounds(HIViewRef, HIRect *);
+ extern OSStatus HIViewSetFrame(HIViewRef, const HIRect *);
+ extern OSStatus HIViewSetNeedsDisplay(HIViewRef, Boolean);
++extern OSStatus HIViewSetNeedsDisplayInShape(HIViewRef, HIShapeRef, Boolean);
+ extern OSStatus HIScrollViewCreate(OptionBits, HIViewRef *);
+ extern OSStatus RunAppModalLoopForWindow(WindowRef);
+ extern OSStatus QuitAppModalLoopForWindow(WindowRef);
+@@ -34,6 +45,7 @@ extern OSStatus QuitAppModalLoopForWindow(WindowRef);
+ @interface Mac32CarbonWindow : NSWindow
+ @property uint32_t carbonClass;
+ @property uint32_t carbonAttributes;
++@property WindowGroupRef carbonGroup;
+ // Carbon ownership is independent of AppKit's temporary references.
+ @property uint32_t carbonRetainCount;
+ @property(nonatomic, retain) NSButton *carbonCancelButton;
+@@ -141,6 +153,100 @@ static OSStatus w_GetWindowClass(void *handle, uint32_t *result)
+ 	return noErr;
+ }
+ 
++static OSStatus w_CreateWindowGroup(uint32_t attributes, WindowGroupRef *group)
++{
++	if (!group) return paramErr;
++	__block OSStatus status;
++	void (^create)(void) = ^{ status = CreateWindowGroup(attributes, group); };
++	if (NSThread.isMainThread) create();
++	else dispatch_sync(dispatch_get_main_queue(), create);
++	return status;
++}
++
++static WindowGroupRef w_GetWindowGroupOfClass(uint32_t window_class)
++{
++	__block WindowGroupRef group;
++	void (^read)(void) = ^{ group = GetWindowGroupOfClass(window_class); };
++	if (NSThread.isMainThread) read();
++	else dispatch_sync(dispatch_get_main_queue(), read);
++	return group;
++}
++
++static WindowGroupRef w_GetWindowGroup(void *handle)
++{
++	__block WindowGroupRef group = NULL;
++	void (^read)(void) = ^{
++		WindowRef native = native_nib_window(handle);
++		if (native) {
++			group = GetWindowGroup(native);
++			return;
++		}
++		NSWindow *window = cocoa_window(handle);
++		if ([window isKindOfClass:[Mac32CarbonWindow class]])
++			group = ((Mac32CarbonWindow *)window).carbonGroup;
++		uint32_t window_class;
++		if (!group && w_GetWindowClass(window, &window_class) == noErr)
++			group = GetWindowGroupOfClass(window_class);
++	};
++	if (NSThread.isMainThread) read();
++	else dispatch_sync(dispatch_get_main_queue(), read);
++	return group;
++}
++
++static OSStatus w_GetWindowGroupLevel(WindowGroupRef group, SInt32 *level)
++{
++	if (!group || !level) return paramErr;
++	__block OSStatus status;
++	void (^read)(void) = ^{ status = GetWindowGroupLevel(group, level); };
++	if (NSThread.isMainThread) read();
++	else dispatch_sync(dispatch_get_main_queue(), read);
++	return status;
++}
++
++static OSStatus w_SetWindowGroupLevel(WindowGroupRef group, SInt32 level)
++{
++	if (!group) return windowGroupInvalidErr;
++	__block OSStatus status;
++	void (^set_level)(void) = ^{
++		status = SetWindowGroupLevel(group, level);
++		if (status != noErr) return;
++		SInt32 effective;
++		if (GetWindowGroupLevel(group, &effective) != noErr) return;
++		for (NSWindow *window in NSApp.windows)
++			if ([window isKindOfClass:[Mac32CarbonWindow class]] && w_GetWindowGroup(window) == group)
++				window.level = effective;
++	};
++	if (NSThread.isMainThread) set_level();
++	else dispatch_sync(dispatch_get_main_queue(), set_level);
++	return status;
++}
++
++static OSStatus w_SetWindowGroup(void *handle, WindowGroupRef group)
++{
++	if (!group) return windowGroupInvalidErr;
++	__block OSStatus status;
++	void (^assign)(void) = ^{
++		WindowRef native = native_nib_window(handle);
++		if (native) {
++			status = SetWindowGroup(native, group);
++			return;
++		}
++		NSWindow *window = cocoa_window(handle);
++		if (![window isKindOfClass:[Mac32CarbonWindow class]]) {
++			status = errInvalidWindowRef;
++			return;
++		}
++		SInt32 level;
++		status = GetWindowGroupLevel(group, &level);
++		if (status != noErr) return;
++		((Mac32CarbonWindow *)window).carbonGroup = group;
++		window.level = level;
++	};
++	if (NSThread.isMainThread) assign();
++	else dispatch_sync(dispatch_get_main_queue(), assign);
++	return status;
++}
++
+ static OSStatus w_GetWindowAttributes(void *handle, uint32_t *result)
+ {
+ 	NSWindow *window = cocoa_window(handle);
+@@ -775,6 +881,16 @@ static NSRect screen_rect(struct hi_rect32 rect)
+ 			  rect.width, rect.height);
+ }
+ 
++static struct hi_rect32 convert_screen_rect(struct hi_rect32 rect, HICoordinateSpace from,
++	HICoordinateSpace to)
++{
++	if (from == to) return rect;
++	HIRect native = CGRectMake(rect.x, rect.y, rect.width, rect.height);
++	HIRectConvert(&native, from, NULL, to, NULL);
++	return (struct hi_rect32){native.origin.x, native.origin.y,
++		native.size.width, native.size.height};
++}
++
+ static uint32_t window_attribute_mask(const int32_t *bits)
+ {
+ 	uint32_t mask = 0;
+@@ -823,8 +939,10 @@ static OSStatus w_HIWindowCreate(uint32_t window_class, const int32_t *attribute
+ 	const void *definition, uint32_t space, const struct hi_rect32 *bounds, void **out_window)
+ {
+ 	if (!bounds || !out_window || bounds->width < 0 || bounds->height < 0) return paramErr;
+-	if (definition || space != kHICoordSpace72DPIGlobal) return unimpErr;
+-	return create_carbon_window(window_class, window_attribute_mask(attributes), bounds, out_window);
++	if (definition || (space != kHICoordSpace72DPIGlobal && space != kHICoordSpaceScreenPixel))
++		return unimpErr;
++	struct hi_rect32 global = convert_screen_rect(*bounds, space, kHICoordSpace72DPIGlobal);
++	return create_carbon_window(window_class, window_attribute_mask(attributes), &global, out_window);
+ }
+ 
+ static void t_CreateNewWindow(uint32_t *args, struct hres *r)
+@@ -860,7 +978,8 @@ static OSStatus w_HIWindowGetBounds(void *handle, uint32_t region, uint32_t spac
+ {
+ 	NSWindow *window = cocoa_window(handle);
+ 	if (!window || !bounds) return paramErr;
+-	if (space != kHICoordSpace72DPIGlobal && space != kHICoordSpaceWindow) return unimpErr;
++	if (space != kHICoordSpace72DPIGlobal && space != kHICoordSpaceScreenPixel &&
++	    space != kHICoordSpaceWindow) return unimpErr;
+ 	NSRect frame = window.frame;
+ 	NSRect rect = region == kWindowStructureRgn ? frame : [window contentRectForFrameRect:frame];
+ 	if (space == kHICoordSpaceWindow) {
+@@ -868,8 +987,9 @@ static OSStatus w_HIWindowGetBounds(void *handle, uint32_t region, uint32_t spac
+ 		*bounds = (struct hi_rect32){NSMinX(rect) - NSMinX(content), NSMaxY(content) - NSMaxY(rect),
+ 					    NSWidth(rect), NSHeight(rect)};
+ 	} else {
+-		*bounds = (struct hi_rect32){NSMinX(rect), NSMaxY(NSScreen.screens.firstObject.frame) - NSMaxY(rect),
+-					    NSWidth(rect), NSHeight(rect)};
++		struct hi_rect32 global = {NSMinX(rect), NSMaxY(NSScreen.screens.firstObject.frame) - NSMaxY(rect),
++			NSWidth(rect), NSHeight(rect)};
++		*bounds = convert_screen_rect(global, kHICoordSpace72DPIGlobal, space);
+ 	}
+ 	return noErr;
+ }
+@@ -894,13 +1014,66 @@ static OSStatus w_HIWindowSetBounds(void *handle, uint32_t region, uint32_t spac
+ {
+ 	NSWindow *window = cocoa_window(handle);
+ 	if (!window || !bounds || bounds->width <= 0 || bounds->height <= 0) return paramErr;
+-	if (space != kHICoordSpace72DPIGlobal) return unimpErr;
+-	NSRect rect = screen_rect(*bounds);
++	if (space != kHICoordSpace72DPIGlobal && space != kHICoordSpaceScreenPixel) return unimpErr;
++	NSRect rect = screen_rect(convert_screen_rect(*bounds, space, kHICoordSpace72DPIGlobal));
+ 	if (region != kWindowStructureRgn) rect = [window frameRectForContentRect:rect];
+ 	[window setFrame:rect display:YES];
+ 	return noErr;
+ }
+ 
++static void send_window_bounds_changed(NSWindow *window, const Rect *before, const Rect *after)
++{
++	UInt32 attributes = 0;
++	if (before->left != after->left || before->top != after->top)
++		attributes |= kWindowBoundsChangeOriginChanged;
++	if (before->right - before->left != after->right - after->left ||
++	    before->bottom - before->top != after->bottom - after->top)
++		attributes |= kWindowBoundsChangeSizeChanged;
++	if (!attributes) return;
++	EventTargetRef target = w_GetWindowEventTarget(window);
++	EventRef event;
++	if (!target || CreateEvent(NULL, kEventClassWindow, kEventWindowBoundsChanged,
++	    GetCurrentEventTime(), 0, &event) != noErr) return;
++	SetEventParameter(event, kEventParamDirectObject, typeWindowRef, sizeof window, &window);
++	SetEventParameter(event, kEventParamAttributes, typeUInt32, sizeof attributes, &attributes);
++	SetEventParameter(event, kEventParamOriginalBounds, typeQDRectangle, sizeof *before, before);
++	SetEventParameter(event, kEventParamPreviousBounds, typeQDRectangle, sizeof *before, before);
++	SetEventParameter(event, kEventParamCurrentBounds, typeQDRectangle, sizeof *after, after);
++	SendEventToEventTargetWithOptions(event, target, kEventTargetSendToAllHandlers);
++	ReleaseEvent(event);
++}
++
++static OSStatus w_SetWindowBounds(void *handle, uint32_t region, const Rect *bounds)
++{
++	if (!bounds) return paramErr;
++	Rect requested;
++	memcpy(&requested, bounds, sizeof requested);
++	__block OSStatus status;
++	void (^resize)(void) = ^{
++		WindowRef native = native_nib_window(handle);
++		if (native) {
++			status = SetWindowBounds(native, region, &requested);
++			return;
++		}
++		NSWindow *window = cocoa_window(handle);
++		if (!window) { status = errInvalidWindowRef; return; }
++		if (region != kWindowContentRgn && region != kWindowStructureRgn) {
++			status = errWindowRegionCodeInvalid;
++			return;
++		}
++		struct hi_rect32 frame = {requested.left, requested.top,
++			requested.right - requested.left, requested.bottom - requested.top};
++		Rect before, after;
++		w_GetWindowBounds(window, kWindowContentRgn, &before);
++		status = w_HIWindowSetBounds(window, region, kHICoordSpace72DPIGlobal, &frame);
++		if (status == noErr && w_GetWindowBounds(window, kWindowContentRgn, &after) == noErr)
++			send_window_bounds_changed(window, &before, &after);
++	};
++	if (NSThread.isMainThread) resize();
++	else dispatch_sync(dispatch_get_main_queue(), resize);
++	return status;
++}
++
+ static OSStatus w_TransitionWindow(id handle, uint32_t effect, uint32_t action, const Rect *bounds)
+ {
+ 	if (action != kWindowResizeTransitionAction ||
+@@ -980,12 +1153,22 @@ static OSStatus w_QuitAppModalLoopForWindow(id handle)
+ 
+ static OSStatus w_SetWindowTitleWithCFString(void *handle, CFStringRef title)
+ {
+-	WindowRef native = native_nib_window(handle);
+-	if (native && title) return SetWindowTitleWithCFString(native, title);
+-	NSWindow *window = cocoa_window(handle);
+-	if (!window || !title) return paramErr;
+-	window.title = (__bridge NSString *)title;
+-	return noErr;
++	if (!title) return paramErr;
++	__block OSStatus status = paramErr;
++	void (^set_title)(void) = ^{
++		WindowRef native = native_nib_window(handle);
++		if (native) {
++			status = SetWindowTitleWithCFString(native, title);
++			return;
++		}
++		NSWindow *window = cocoa_window(handle);
++		if (!window) return;
++		window.title = (__bridge NSString *)title;
++		status = noErr;
++	};
++	if (NSThread.isMainThread) set_title();
++	else dispatch_sync(dispatch_get_main_queue(), set_title);
++	return status;
+ }
+ 
+ static OSStatus w_CopyWindowTitleAsCFString(void *handle, CFStringRef *out)
+@@ -1043,8 +1226,60 @@ static Boolean w_IsWindowVisible(void *handle)
+ 	WindowRef native = native_nib_window(handle);
+ 	return native ? IsWindowVisible(native) : cocoa_window(handle).visible;
+ }
++static Boolean w_IsWindowCollapsed(void *handle)
++{
++	WindowRef native = native_nib_window(handle);
++	return native ? IsWindowCollapsed(native) : cocoa_window(handle).miniaturized;
++}
++static Boolean w_IsWindowCollapsable(void *handle)
++{
++	WindowRef native = native_nib_window(handle);
++	if (native) {
++		WindowAttributes attributes;
++		return GetWindowAttributes(native, &attributes) == noErr &&
++			(attributes & kWindowCollapseBoxAttribute);
++	}
++	return (cocoa_window(handle).styleMask & NSWindowStyleMaskMiniaturizable) != 0;
++}
++static OSStatus w_CollapseWindow(void *handle, Boolean collapse)
++{
++	WindowRef native = native_nib_window(handle);
++	if (native) return CollapseWindow(native, collapse);
++	NSWindow *window = cocoa_window(handle);
++	if (!window) return errInvalidWindowRef;
++	void (^update)(void) = ^{
++		if ((collapse != 0) == window.miniaturized) return;
++		if (collapse) [window miniaturize:nil];
++		else [window deminiaturize:nil];
++	};
++	if (NSThread.isMainThread) update();
++	else dispatch_sync(dispatch_get_main_queue(), update);
++	return noErr;
++}
+ static Boolean w_IsWindowActive(void *handle) { return cocoa_window(handle).keyWindow; }
+ 
++static OSStatus w_SetWindowAlpha(void *handle, float alpha)
++{
++	NSWindow *window = cocoa_window(handle);
++	if (!window || !(alpha >= 0 && alpha <= 1)) return paramErr;
++	void (^update)(void) = ^{ window.alphaValue = alpha; };
++	if (NSThread.isMainThread) update();
++	else dispatch_sync(dispatch_get_main_queue(), update);
++	return noErr;
++}
++
++static OSStatus w_GetWindowAlpha(void *handle, float *alpha)
++{
++	NSWindow *window = cocoa_window(handle);
++	if (!window || !alpha) return paramErr;
++	__block float value;
++	void (^read_alpha)(void) = ^{ value = window.alphaValue; };
++	if (NSThread.isMainThread) read_alpha();
++	else dispatch_sync(dispatch_get_main_queue(), read_alpha);
++	*alpha = value;
++	return noErr;
++}
++
+ static void w_SendBehind(void *handle, void *behind)
+ {
+ 	NSWindow *window = cocoa_window(handle);
+@@ -1134,10 +1369,16 @@ static OSStatus w_GetWindowStructureWidths(void *handle, Rect *widths)
+ 
+ static OSStatus w_HIWindowFlush(void *handle)
+ {
+-	NSWindow *window = cocoa_window(handle);
+-	if (!window) return paramErr;
+-	[window displayIfNeeded];
+-	return noErr;
++	__block OSStatus status = paramErr;
++	void (^flush)(void) = ^{
++		NSWindow *window = cocoa_window(handle);
++		if (!window) return;
++		[window displayIfNeeded];
++		status = noErr;
++	};
++	if (NSThread.isMainThread) flush();
++	else dispatch_sync(dispatch_get_main_queue(), flush);
++	return status;
+ }
+ 
+ static OSStatus w_SetWindowContentColor(void *handle, const RGBColor *color)
+@@ -2683,6 +2924,28 @@ static OSStatus w_HIViewSetNeedsDisplay(id handle, Boolean display)
+ 	return noErr;
+ }
+ 
++static OSStatus w_HIViewSetNeedsDisplayInShape(id handle, HIShapeRef area, Boolean display)
++{
++	__block OSStatus status;
++	void (^invalidate)(void) = ^{
++		HIViewRef native = native_carbon_view(handle);
++		if (native) status = HIViewSetNeedsDisplayInShape(native, area, display);
++		else {
++			NSView *view = cocoa_view(handle);
++			if (!view) status = paramErr;
++			else if (area) status = unimpErr;
++			else {
++				if (display) [view setNeedsDisplayInRect:view.bounds];
++				else view.needsDisplay = NO;
++				status = noErr;
++			}
++		}
++	};
++	if (NSThread.isMainThread) invalidate();
++	else dispatch_sync(dispatch_get_main_queue(), invalidate);
++	return status;
++}
++
+ static void invalidate_view_tree(NSView *view, NSRect rect)
+ {
+ 	if (!NSIntersectsRect(view.bounds, rect)) return;
+@@ -2979,6 +3242,7 @@ static struct hfn carbon_windows_fns[] = {
+ 	G("_HIWindowCreate", w_HIWindowCreate, "i:uppupO"),
+ 	R("_CreateNewWindow", t_CreateNewWindow),
+ 	G("_GetWindowBounds", w_GetWindowBounds, "i:oup"),
++	G("_SetWindowBounds", w_SetWindowBounds, "i:oup"),
+ 	G("_HIWindowGetBounds", w_HIWindowGetBounds, "i:ouup"),
+ 	G("_HIWindowSetBounds", w_HIWindowSetBounds, "i:ouup"),
+ 	G("_TransitionWindow", w_TransitionWindow, "i:ouup"),
+@@ -2991,6 +3255,11 @@ static struct hfn carbon_windows_fns[] = {
+ 	G("_SetWindowCancelButton", w_SetWindowCancelButton, "i:oo"),
+ 	G("_SelectWindow", w_SelectWindow, "v:o"),
+ 	G("_IsWindowVisible", w_IsWindowVisible, "b:o"),
++	G("_IsWindowCollapsed", w_IsWindowCollapsed, "b:o"),
++	G("_IsWindowCollapsable", w_IsWindowCollapsable, "b:o"),
++	G("_CollapseWindow", w_CollapseWindow, "i:ou"),
++	G("_SetWindowAlpha", w_SetWindowAlpha, "i:of"),
++	G("_GetWindowAlpha", w_GetWindowAlpha, "i:op"),
+ 	G("_IsWindowActive", w_IsWindowActive, "b:o"),
+ 	G("_BringToFront", w_ShowWindow, "v:o"),
+ 	G("_SendBehind", w_SendBehind, "v:oo"),
+@@ -3049,11 +3318,18 @@ static struct hfn carbon_windows_fns[] = {
+ 	G("_HIViewGetLayoutInfo", w_HIViewGetLayoutInfo, "i:op"),
+ 	G("_HIViewSetLayoutInfo", w_HIViewSetLayoutInfo, "i:op"),
+ 	G("_HIViewSetNeedsDisplay", w_HIViewSetNeedsDisplay, "i:oB"),
++	G("_HIViewSetNeedsDisplayInShape", w_HIViewSetNeedsDisplayInShape, "i:ooB"),
+ 	G("_UpdateControls", w_UpdateControls, "v:ou"),
+ 	G("_ActiveNonFloatingWindow", w_ActiveNonFloatingWindow, "o:"),
+ 	G("_GetNextWindow", w_GetNextWindow, "o:o"),
+ 	G("_ShowWindow", w_ShowWindow, "v:o"), G("_HideWindow", w_HideWindow, "v:o"),
+ 	G("_GetWindowClass", w_GetWindowClass, "i:op"),
++	G("_CreateWindowGroup", w_CreateWindowGroup, "i:uO"),
++	G("_GetWindowGroupOfClass", w_GetWindowGroupOfClass, "o:u"),
++	G("_GetWindowGroup", w_GetWindowGroup, "o:o"),
++	G("_GetWindowGroupLevel", w_GetWindowGroupLevel, "i:op"),
++	G("_SetWindowGroupLevel", w_SetWindowGroupLevel, "i:oi"),
++	G("_SetWindowGroup", w_SetWindowGroup, "i:oo"),
+ 	G("_GetWindowAttributes", w_GetWindowAttributes, "i:op"),
+ 	G("_GetRootControl", w_GetRootControl, "i:oO"),
+ 	G("_GetKeyboardFocus", w_GetKeyboardFocus, "i:oO"),
+diff --git a/src/legacy.m b/src/legacy.m
+index c83b4d0..97d09da 100644
+--- a/src/legacy.m
++++ b/src/legacy.m
+@@ -1967,6 +1967,9 @@ static uint32_t legacy_volume_date(UTCDateTime date)
+ 	return date.highSeconds ? UINT32_MAX : date.lowSeconds;
+ }
+ 
++_Static_assert(sizeof(UTCDateTime) == 8 && offsetof(UTCDateTime, lowSeconds) == 2 &&
++	offsetof(UTCDateTime, fraction) == 6, "i386 UTCDateTime");
++
+ static OSStatus w_PBHGetVInfoSync(struct hvolume_param32 *io)
+ {
+ 	if (!io) return paramErr;
+@@ -2666,6 +2669,8 @@ static struct hfn legacy_fns[] = {
+ 	R("_GetProcessInformation", t_GetProcessInformation),
+ 	G("_UCConvertCFAbsoluteTimeToLongDateTime", UCConvertCFAbsoluteTimeToLongDateTime, "i:dp"),
+ 	G("_UCConvertLongDateTimeToCFAbsoluteTime", UCConvertLongDateTimeToCFAbsoluteTime, "i:lp"),
++	G("_UCConvertUTCDateTimeToCFAbsoluteTime", UCConvertUTCDateTimeToCFAbsoluteTime, "i:pp"),
++	G("_UCConvertSecondsToCFAbsoluteTime", UCConvertSecondsToCFAbsoluteTime, "i:up"),
+ 	G("_GetFrontProcess", w_GetFrontProcess, "i:p"), G("_SameProcess", w_SameProcess, "i:ppp"),
+ 	G("_ProcessInformationCopyDictionary", w_ProcessInformationCopyDictionary, "o:pu"),
+ 	R("_GetEventParameter", t_GetEventParameter), G("_SetEventParameter", w_SetEventParameter, "i:ouuup"),
+diff --git a/src/libc2.c b/src/libc2.c
+index 85b6939..6df0b6c 100644
+--- a/src/libc2.c
++++ b/src/libc2.c
+@@ -830,7 +830,6 @@ static struct hfn libc2[] = {
+ 	// Mach / launchd: the game uses these for crash reporting and Steam IPC
+ 	D("_mach_task_self_", 4, init_task_self), D("_bootstrap_port", 4, init_bootstrap),
+ 	G("_task_info", w_task_info, "i:uipp"),
+-	G("_thread_info", thread_info, "i:uipp"),
+ 	G("_task_get_exception_ports", task_get_exception_ports, "i:uuppppp"),
+ 	G("_task_set_exception_ports", w_task_set_exception_ports, "i:uuuii"),
+ 	R("_mach_vm_region", t_mach_vm_region),
+diff --git a/src/libc3.c b/src/libc3.c
+index 3dc223f..5d70c1c 100644
+--- a/src/libc3.c
++++ b/src/libc3.c
+@@ -830,7 +830,7 @@ static struct hfn libc3[] = {
+ 	R("_curl_easy_setopt", t_curl_fail), R("_curl_easy_perform", t_curl_fail), R("_curl_easy_getinfo", t_curl_fail),
+ 	// Carbon event/window calls: the Cocoa launcher drives events, so report "no events"
+ 	R("_ConvertEventRefToEventRecord", t_noop0), R("_AEProcessAppleEvent", t_noop0),
+-	R("_CollapseWindow", t_noop0), R("_SetUserFocusWindow", t_noop0),
++	R("_SetUserFocusWindow", t_noop0),
+ 	R("_InvalWindowRect", t_noop0),
+ };
+ 
+diff --git a/src/media_bridge.c b/src/media_bridge.c
+index f5865ff..8cc1e02 100644
+--- a/src/media_bridge.c
++++ b/src/media_bridge.c
+@@ -2,11 +2,20 @@
+ 
+ #include <CoreMedia/CoreMedia.h>
+ #include <CoreVideo/CoreVideo.h>
++#include <CoreServices/CoreServices.h>
++#include <ImageIO/ImageIO.h>
++#include <errno.h>
++#include <limits.h>
+ #include <pthread.h>
++#include <stdbool.h>
++#include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
++#include <unistd.h>
+ 
+ _Static_assert(sizeof(CMTime) == 24, "CMTime must match i386");
+ _Static_assert(sizeof(CMTimeRange) == 48, "CMTimeRange must match i386");
++_Static_assert(sizeof(Rect) == 8, "QuickDraw Rect must match i386");
+ 
+ static CMTime time_at(const uint32_t *source)
+ {
+@@ -55,6 +64,41 @@ static void t_CMSampleBufferGetPresentationTimeStamp(uint32_t *args, struct hres
+ 	store_time(A(0), CMSampleBufferGetPresentationTimeStamp(hobj_unwrap(A(1))), r);
+ }
+ 
++struct qt_time32 {
++	int64_t value;
++	int32_t scale;
++	uint32_t flags;
++};
++
++enum { qt_time_indefinite = 1u, qt_time_scale = 60000 };
++_Static_assert(sizeof(struct qt_time32) == 16, "i386 QTTime layout");
++
++static void t_QTGetTimeInterval(uint32_t *args, struct hres *r)
++{
++	struct qt_time32 time;
++	memcpy(&time, args, sizeof time);
++	if (!A(4) || time.scale <= 0 || (time.flags & qt_time_indefinite)) {
++		RET(0);
++		return;
++	}
++	double seconds = (double)time.value / time.scale;
++	memcpy(G2H(A(4)), &seconds, sizeof seconds);
++	RET(1);
++}
++
++static void t_QTMakeTimeWithTimeInterval(uint32_t *args, struct hres *r)
++{
++	double seconds;
++	memcpy(&seconds, args + 1, sizeof seconds);
++	CMTime value = CMTimeMakeWithSeconds(seconds, qt_time_scale);
++	struct qt_time32 time = CMTIME_IS_NUMERIC(value)
++		? (struct qt_time32){value.value, value.timescale, 0}
++		: (struct qt_time32){0, 0, qt_time_indefinite};
++	memcpy(G2H(A(0)), &time, sizeof time);
++	r->flags |= F_POP4;
++	RET(A(0));
++}
++
+ struct media_bytes { g32 guest; uint32_t capacity; };
+ 
+ static g32 copy_media_bytes(struct media_bytes *scratch, const void *bytes, size_t length)
+@@ -104,8 +148,10 @@ static void t_CMSampleBufferGetAudioStreamPacketDescriptionsPtr(uint32_t *args,
+ struct pixel_mapping {
+ 	CVPixelBufferRef buffer;
+ 	unsigned locks;
+-	struct media_bytes bytes;
++	size_t plane_count;
++	bool planar;
+ 	struct pixel_mapping *next;
++	struct media_bytes planes[];
+ };
+ 
+ static pthread_mutex_t pixel_lock = PTHREAD_MUTEX_INITIALIZER;
+@@ -125,8 +171,15 @@ static CVReturn guest_pixel_lock(CVPixelBufferRef buffer, CVPixelBufferLockFlags
+ 	pthread_mutex_lock(&pixel_lock);
+ 	struct pixel_mapping **slot = pixel_slot(buffer);
+ 	if (!*slot) {
+-		*slot = calloc(1, sizeof **slot);
+-		if (*slot) (*slot)->buffer = buffer;
++		bool planar = CVPixelBufferIsPlanar(buffer);
++		size_t count = planar ? CVPixelBufferGetPlaneCount(buffer) : 1;
++		if (count && count <= (SIZE_MAX - sizeof **slot) / sizeof(struct media_bytes))
++			*slot = calloc(1, sizeof **slot + count * sizeof(struct media_bytes));
++		if (*slot) {
++			(*slot)->buffer = buffer;
++			(*slot)->planar = planar;
++			(*slot)->plane_count = count;
++		}
+ 	}
+ 	if (*slot) ++(*slot)->locks;
+ 	else status = kCVReturnAllocationFailed;
+@@ -135,42 +188,643 @@ static CVReturn guest_pixel_lock(CVPixelBufferRef buffer, CVPixelBufferLockFlags
+ 	return status;
+ }
+ 
+-static g32 guest_pixel_base(CVPixelBufferRef buffer)
++static g32 guest_pixel_plane(CVPixelBufferRef buffer, uint32_t plane, bool planar)
+ {
+ 	pthread_mutex_lock(&pixel_lock);
+ 	struct pixel_mapping *mapping = *pixel_slot(buffer);
+-	if (mapping && !mapping->bytes.guest && !CVPixelBufferIsPlanar(buffer)) {
+-		size_t stride = CVPixelBufferGetBytesPerRow(buffer);
+-		size_t height = CVPixelBufferGetHeight(buffer);
+-		if (height && stride <= UINT32_MAX / height) {
+-			size_t length = stride * height;
+-			copy_media_bytes(&mapping->bytes, CVPixelBufferGetBaseAddress(buffer), length);
++	g32 base = 0;
++	if (mapping && mapping->planar == planar && plane < mapping->plane_count) {
++		struct media_bytes *bytes = &mapping->planes[plane];
++		if (!bytes->guest) {
++			size_t stride = planar ? CVPixelBufferGetBytesPerRowOfPlane(buffer, plane)
++				: CVPixelBufferGetBytesPerRow(buffer);
++			size_t height = planar ? CVPixelBufferGetHeightOfPlane(buffer, plane)
++				: CVPixelBufferGetHeight(buffer);
++			void *pixels = planar ? CVPixelBufferGetBaseAddressOfPlane(buffer, plane)
++				: CVPixelBufferGetBaseAddress(buffer);
++			if (height && stride <= UINT32_MAX / height)
++				copy_media_bytes(bytes, pixels, stride * height);
+ 		}
++		base = bytes->guest;
+ 	}
+-	g32 base = mapping ? mapping->bytes.guest : 0;
+ 	pthread_mutex_unlock(&pixel_lock);
+ 	return base;
+ }
+ 
++static g32 guest_pixel_base(CVPixelBufferRef buffer) { return guest_pixel_plane(buffer, 0, false); }
++static g32 guest_pixel_base_of_plane(CVPixelBufferRef buffer, uint32_t plane)
++{
++	return guest_pixel_plane(buffer, plane, true);
++}
++
+ static CVReturn guest_pixel_unlock(CVPixelBufferRef buffer, CVPixelBufferLockFlags flags)
+ {
+ 	pthread_mutex_lock(&pixel_lock);
+ 	struct pixel_mapping **slot = pixel_slot(buffer);
+ 	struct pixel_mapping *mapping = *slot;
+ 	if (!mapping) { pthread_mutex_unlock(&pixel_lock); return kCVReturnInvalidArgument; }
+-	if (mapping->bytes.guest && !(flags & kCVPixelBufferLock_ReadOnly))
+-		memcpy(CVPixelBufferGetBaseAddress(buffer), G2H(mapping->bytes.guest), mapping->bytes.capacity);
++	if (!(flags & kCVPixelBufferLock_ReadOnly)) {
++		for (size_t i = 0; i < mapping->plane_count; i++) {
++			struct media_bytes *bytes = &mapping->planes[i];
++			if (!bytes->guest) continue;
++			void *pixels = mapping->planar ? CVPixelBufferGetBaseAddressOfPlane(buffer, i)
++				: CVPixelBufferGetBaseAddress(buffer);
++			if (pixels) memcpy(pixels, G2H(bytes->guest), bytes->capacity);
++		}
++	}
+ 	CVReturn status = CVPixelBufferUnlockBaseAddress(buffer, flags);
+ 	if (!status && !--mapping->locks) {
+ 		*slot = mapping->next;
+-		gfree(mapping->bytes.guest);
++		for (size_t i = 0; i < mapping->plane_count; i++) gfree(mapping->planes[i].guest);
+ 		free(mapping);
+ 	}
+ 	pthread_mutex_unlock(&pixel_lock);
+ 	return status;
+ }
+ 
++// Preserve the Memory Manager handle ABI so the guest's DisposeHandle
++// releases both the master pointer and the stored local path.
++enum { local_file_data_ref = 'm32f' };
++
++static int store_file_data_ref(const char *path, g32 *out, uint32_t *type)
++{
++	size_t length = strlen(path) + 1;
++	g32 data = gmalloc((uint32_t)length);
++	g32 handle = data ? gmalloc(sizeof data) : 0;
++	if (!handle) {
++		gfree(data);
++		return memFullErr;
++	}
++	memcpy(G2H(data), path, length);
++	memcpy(G2H(handle), &data, sizeof data);
++	*out = handle;
++	*type = local_file_data_ref;
++	return noErr;
++}
++
++static int w_QTNewDataReferenceFromFSRef(const FSRef *ref, uint32_t flags, g32 *out, uint32_t *type)
++{
++	if (!ref || !out || !type) return paramErr;
++	if (flags) return unimpErr;
++	UInt8 path[PATH_MAX];
++	OSStatus status = FSRefMakePath(ref, path, sizeof path);
++	return status ? status : store_file_data_ref((char *)path, out, type);
++}
++
++static int w_QTNewDataReferenceFromFullPathCFString(CFStringRef string, int32_t style,
++	uint32_t flags, g32 *out, uint32_t *type)
++{
++	if (!string || !out || !type) return paramErr;
++	// The default macOS path style and explicit POSIX paths.
++	if ((style != -1 && style != 0) || flags) return unimpErr;
++	char path[PATH_MAX];
++	if (!CFStringGetFileSystemRepresentation(string, path, sizeof path) || path[0] != '/')
++		return bdNamErr;
++	return store_file_data_ref(path, out, type);
++}
++
++struct graphics_importer {
++	g32 handle;
++	CGImageSourceRef source;
++	size_t index;
++	g32 world;
++	Rect destination;
++	bool has_destination;
++	struct graphics_importer *next;
++};
++struct graphics_world {
++	g32 handle;
++	CGContextRef context;
++	Rect bounds;
++	struct graphics_world *next;
++};
++struct graphics_exporter {
++	g32 handle;
++	CGImageRef image;
++	CFURLRef url;
++	struct graphics_exporter *next;
++};
++static struct graphics_importer *graphics_importers;
++static struct graphics_world *graphics_worlds;
++static struct graphics_exporter *graphics_exporters;
++static pthread_mutex_t graphics_lock = PTHREAD_MUTEX_INITIALIZER;
++
++// The graphics registry is protected by graphics_lock.
++static struct graphics_importer *graphics_importer(g32 handle)
++{
++	struct graphics_importer *item = graphics_importers;
++	while (item && item->handle != handle) item = item->next;
++	return item;
++}
++
++static CFURLRef copy_file_data_url(g32 ref, uint32_t type)
++{
++	if (type != local_file_data_ref || gmalloc_query_size(ref) < sizeof(g32)) return NULL;
++	g32 data;
++	memcpy(&data, G2H(ref), sizeof data);
++	uint32_t capacity = gmalloc_query_size(data);
++	if (!capacity || capacity > PATH_MAX) return NULL;
++	const char *path = G2H(data);
++	size_t length = strnlen(path, capacity);
++	if (length == capacity || path[0] != '/') return NULL;
++	return CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, length, false);
++}
++
++static int w_GetGraphicsImporterForDataRef(g32 ref, uint32_t type, g32 *out)
++{
++	if (!out) return paramErr;
++	CFURLRef url = copy_file_data_url(ref, type);
++	if (!url) return paramErr;
++	CGImageSourceRef source = CGImageSourceCreateWithURL(url, NULL);
++	CFRelease(url);
++	if (!source) return fnfErr;
++	CFStringRef format = CGImageSourceGetType(source);
++	if (!format || !(CFEqual(format, CFSTR("public.jpeg")) || CFEqual(format, CFSTR("com.microsoft.bmp"))) ||
++	    !CGImageSourceGetCount(source)) {
++		CFRelease(source);
++		return unimpErr;
++	}
++	struct graphics_importer *importer = malloc(sizeof *importer);
++	g32 handle = importer ? gcalloc(1, sizeof(g32)) : 0;
++	if (!handle) {
++		free(importer);
++		CFRelease(source);
++		return memFullErr;
++	}
++	pthread_mutex_lock(&graphics_lock);
++	*importer = (struct graphics_importer){.handle = handle, .source = source, .next = graphics_importers};
++	graphics_importers = importer;
++	pthread_mutex_unlock(&graphics_lock);
++	*out = handle;
++	return noErr;
++}
++
++static CGImageSourceRef retain_import_source(g32 handle, size_t *index)
++{
++	pthread_mutex_lock(&graphics_lock);
++	struct graphics_importer *importer = graphics_importer(handle);
++	CGImageSourceRef source = importer ? CFRetain(importer->source) : NULL;
++	if (importer && index) *index = importer->index;
++	pthread_mutex_unlock(&graphics_lock);
++	return source;
++}
++
++static int w_GraphicsImportCreateCGImage(g32 handle, g32 *out, uint32_t flags)
++{
++	if (!out) return paramErr;
++	if (flags & ~1u) return unimpErr;
++	size_t index;
++	CGImageSourceRef source = retain_import_source(handle, &index);
++	if (!source) return paramErr;
++	CGImageRef image = CGImageSourceCreateImageAtIndex(source, index, NULL);
++	CFRelease(source);
++	if (!image) return readErr;
++	*out = hobj_wrap(image);
++	return noErr;
++}
++
++static double image_property(CFDictionaryRef properties, CFStringRef key, double fallback)
++{
++	CFNumberRef number = CFDictionaryGetValue(properties, key);
++	double value;
++	return number && CFGetTypeID(number) == CFNumberGetTypeID() &&
++		CFNumberGetValue(number, kCFNumberDoubleType, &value) ? value : fallback;
++}
++
++static int image_dimensions(CFDictionaryRef properties, Rect *bounds)
++{
++	double width = image_property(properties, kCGImagePropertyPixelWidth, 0);
++	double height = image_property(properties, kCGImagePropertyPixelHeight, 0);
++	if (!(width >= 1 && width <= INT16_MAX && height >= 1 && height <= INT16_MAX)) return readErr;
++	*bounds = (Rect){0, 0, (int16_t)height, (int16_t)width};
++	return noErr;
++}
++
++static int w_GraphicsImportGetNaturalBounds(g32 handle, Rect *bounds)
++{
++	if (!bounds) return paramErr;
++	size_t index;
++	CGImageSourceRef source = retain_import_source(handle, &index);
++	if (!source) return paramErr;
++	CFDictionaryRef properties = CGImageSourceCopyPropertiesAtIndex(source, index, NULL);
++	CFRelease(source);
++	if (!properties) return readErr;
++	int status = image_dimensions(properties, bounds);
++	CFRelease(properties);
++	return status;
++}
++
++static int w_GraphicsImportGetImageCount(g32 handle, uint32_t *count)
++{
++	if (!count) return paramErr;
++	CGImageSourceRef source = retain_import_source(handle, NULL);
++	if (!source) return paramErr;
++	size_t images = CGImageSourceGetCount(source);
++	CFRelease(source);
++	if (images > UINT32_MAX) return readErr;
++	*count = (uint32_t)images;
++	return noErr;
++}
++
++static int w_GraphicsImportSetImageIndex(g32 handle, uint32_t index)
++{
++	if (!index) return paramErr;
++	pthread_mutex_lock(&graphics_lock);
++	struct graphics_importer *importer = graphics_importer(handle);
++	int status = importer && index <= CGImageSourceGetCount(importer->source) ? noErr : paramErr;
++	if (!status) importer->index = index - 1;
++	pthread_mutex_unlock(&graphics_lock);
++	return status;
++}
++
++enum { graphics_import_quality = 0x200 }; // codecNormalQuality
++
++static int w_GraphicsImportGetQuality(g32 handle, uint32_t *quality)
++{
++	if (!quality) return paramErr;
++	CGImageSourceRef source = retain_import_source(handle, NULL);
++	if (!source) return paramErr;
++	CFRelease(source);
++	*quality = graphics_import_quality;
++	return noErr;
++}
++
++// QuickTime stores the perspective column as 2.30, other entries as 16.16.
++struct matrix_record32 { int32_t value[3][3]; };
++static const struct matrix_record32 identity_matrix = {
++	{{0x00010000, 0, 0}, {0, 0x00010000, 0}, {0, 0, 0x40000000}},
++};
++
++static void w_SetIdentityMatrix(struct matrix_record32 *matrix)
++{
++	if (matrix) *matrix = identity_matrix;
++}
++
++static int w_GraphicsImportGetMatrix(g32 handle, struct matrix_record32 *matrix)
++{
++	if (!matrix) return paramErr;
++	CGImageSourceRef source = retain_import_source(handle, NULL);
++	if (!source) return paramErr;
++	CFRelease(source);
++	*matrix = identity_matrix;
++	return noErr;
++}
++
++static int w_GraphicsImportSetMatrix(g32 handle, const struct matrix_record32 *matrix)
++{
++	CGImageSourceRef source = retain_import_source(handle, NULL);
++	if (!source) return paramErr;
++	CFRelease(source);
++	// The current importer only supports the untransformed draw path.
++	return matrix && memcmp(matrix, &identity_matrix, sizeof identity_matrix) ? unimpErr : noErr;
++}
++
++#pragma pack(push, 2)
++struct image_description32 {
++	int32_t size;
++	uint32_t codec;
++	int32_t reserved1;
++	int16_t reserved2, data_ref, version, revision;
++	uint32_t vendor, temporal_quality, spatial_quality;
++	int16_t width, height;
++	int32_t horizontal_resolution, vertical_resolution, data_size;
++	int16_t frame_count;
++	uint8_t name[32];
++	int16_t depth, clut;
++};
++#pragma pack(pop)
++_Static_assert(sizeof(struct image_description32) == 86, "i386 ImageDescription");
++_Static_assert(offsetof(struct image_description32, depth) == 82, "i386 ImageDescription depth");
++
++static int32_t image_resolution(CFDictionaryRef properties, CFStringRef key)
++{
++	double value = image_property(properties, key, 72);
++	if (!(value > 0 && value < 32768)) value = 72;
++	return (int32_t)(value * 65536);
++}
++
++static int w_GraphicsImportGetImageDescription(g32 handle, g32 *out)
++{
++	if (!out) return paramErr;
++	size_t index;
++	CGImageSourceRef source = retain_import_source(handle, &index);
++	if (!source) return paramErr;
++	CFDictionaryRef properties = CGImageSourceCopyPropertiesAtIndex(source, index, NULL);
++	Rect bounds;
++	int status = properties ? image_dimensions(properties, &bounds) : readErr;
++	CGImageRef image = status ? NULL : CGImageSourceCreateImageAtIndex(source, index, NULL);
++	if (image) {
++		CFStringRef format = CGImageSourceGetType(source);
++		bool jpeg = format && CFEqual(format, CFSTR("public.jpeg"));
++		size_t bits = CGImageGetBitsPerComponent(image);
++		CGColorSpaceRef color = CGImageGetColorSpace(image);
++		bool gray = color && CGColorSpaceGetModel(color) == kCGColorSpaceModelMonochrome;
++		CGImageAlphaInfo alpha = CGImageGetAlphaInfo(image);
++		bool has_alpha = alpha == kCGImageAlphaFirst || alpha == kCGImageAlphaLast ||
++			alpha == kCGImageAlphaPremultipliedFirst || alpha == kCGImageAlphaPremultipliedLast;
++		struct image_description32 description = {
++			.size = sizeof description,
++			.codec = jpeg ? 'jpeg' : 'WRLE',
++			.spatial_quality = graphics_import_quality,
++			.width = bounds.right,
++			.height = bounds.bottom,
++			.horizontal_resolution = image_resolution(properties, kCGImagePropertyDPIWidth),
++			.vertical_resolution = image_resolution(properties, kCGImagePropertyDPIHeight),
++			.frame_count = 1,
++			.depth = gray ? (int16_t)(32 + bits) : has_alpha ? 32 : 24,
++			.clut = -1,
++		};
++		g32 payload = gmalloc(sizeof description);
++		g32 data_ref = payload ? gmalloc(sizeof payload) : 0;
++		if (data_ref) {
++			memcpy(G2H(payload), &description, sizeof description);
++			memcpy(G2H(data_ref), &payload, sizeof payload);
++			*out = data_ref;
++		} else {
++			gfree(payload);
++			status = memFullErr;
++		}
++		CGImageRelease(image);
++	} else {
++		status = readErr;
++	}
++	if (properties) CFRelease(properties);
++	CFRelease(source);
++	return status;
++}
++
++int quicktime_close_graphics_component(g32 handle)
++{
++	pthread_mutex_lock(&graphics_lock);
++	struct graphics_importer **link = &graphics_importers;
++	while (*link && (*link)->handle != handle) link = &(*link)->next;
++	struct graphics_importer *importer = *link;
++	if (importer) *link = importer->next;
++	struct graphics_exporter **export_link = &graphics_exporters;
++	while (*export_link && (*export_link)->handle != handle) export_link = &(*export_link)->next;
++	struct graphics_exporter *exporter = *export_link;
++	if (exporter) *export_link = exporter->next;
++	pthread_mutex_unlock(&graphics_lock);
++	if (importer) {
++		CFRelease(importer->source);
++		free(importer);
++	} else if (exporter) {
++		CGImageRelease(exporter->image);
++		if (exporter->url) CFRelease(exporter->url);
++		free(exporter);
++	} else {
++		return 0;
++	}
++	gfree(handle);
++	return 1;
++}
++
++static int w_QTNewGWorldFromPtr(g32 *out, uint32_t format, const Rect *bounds,
++	g32 color_table, g32 device, uint32_t flags, void *pixels, int32_t row_bytes)
++{
++	if (!out || !bounds || !pixels) return paramErr;
++	// Civ IV supplies a caller-owned BGRA surface and requests kNativeEndianPixMap.
++	if (format != 'BGRA' || color_table || device || (flags & ~0x100u)) return unimpErr;
++	int width = bounds->right - bounds->left, height = bounds->bottom - bounds->top;
++	if (width <= 0 || height <= 0 || row_bytes < width * 4 ||
++	    (uint64_t)height * row_bytes > LOW_END - (uintptr_t)pixels)
++		return paramErr;
++	CGColorSpaceRef color_space = CGColorSpaceCreateDeviceRGB();
++	CGContextRef context = CGBitmapContextCreate(pixels, width, height, 8, row_bytes, color_space,
++		kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
++	CGColorSpaceRelease(color_space);
++	if (!context) return paramErr;
++	struct graphics_world *world = malloc(sizeof *world);
++	g32 handle = world ? gcalloc(1, sizeof(g32)) : 0;
++	if (!handle) {
++		free(world);
++		CGContextRelease(context);
++		return memFullErr;
++	}
++	pthread_mutex_lock(&graphics_lock);
++	*world = (struct graphics_world){handle, context, *bounds, graphics_worlds};
++	graphics_worlds = world;
++	pthread_mutex_unlock(&graphics_lock);
++	*out = handle;
++	return noErr;
++}
++
++static void w_DisposeGWorld(g32 handle)
++{
++	pthread_mutex_lock(&graphics_lock);
++	struct graphics_world **link = &graphics_worlds;
++	while (*link && (*link)->handle != handle) link = &(*link)->next;
++	struct graphics_world *world = *link;
++	if (world) {
++		*link = world->next;
++		for (struct graphics_importer *item = graphics_importers; item; item = item->next)
++			if (item->world == handle) item->world = 0;
++	}
++	pthread_mutex_unlock(&graphics_lock);
++	if (!world) return;
++	CGContextRelease(world->context);
++	gfree(world->handle);
++	free(world);
++}
++
++static int w_GraphicsImportSetGWorld(g32 handle, g32 world, g32 device)
++{
++	if (device) return unimpErr;
++	pthread_mutex_lock(&graphics_lock);
++	struct graphics_importer *importer = graphics_importer(handle);
++	struct graphics_world *target = graphics_worlds;
++	while (target && target->handle != world) target = target->next;
++	int status = importer && (target || !world) ? noErr : paramErr;
++	if (!status) importer->world = world;
++	pthread_mutex_unlock(&graphics_lock);
++	return status;
++}
++
++static int w_GraphicsImportSetDestRect(g32 handle, const Rect *bounds)
++{
++	pthread_mutex_lock(&graphics_lock);
++	struct graphics_importer *importer = graphics_importer(handle);
++	int status = importer ? noErr : paramErr;
++	if (importer) {
++		importer->has_destination = bounds != NULL;
++		if (bounds) importer->destination = *bounds;
++	}
++	pthread_mutex_unlock(&graphics_lock);
++	return status;
++}
++
++static int w_GraphicsImportDraw(g32 handle)
++{
++	pthread_mutex_lock(&graphics_lock);
++	struct graphics_importer *importer = graphics_importer(handle);
++	struct graphics_world *world = graphics_worlds;
++	while (world && (!importer || world->handle != importer->world)) world = world->next;
++	int status = paramErr;
++	if (world) {
++		CGImageRef image = CGImageSourceCreateImageAtIndex(importer->source, importer->index, NULL);
++		status = readErr;
++		if (image) {
++			Rect bounds = world->bounds;
++			Rect dest = importer->destination;
++			CGRect rect = importer->has_destination
++				? CGRectMake(dest.left - bounds.left, bounds.bottom - dest.bottom,
++					dest.right - dest.left, dest.bottom - dest.top)
++				: CGRectMake(0, bounds.bottom - bounds.top - (double)CGImageGetHeight(image),
++					CGImageGetWidth(image), CGImageGetHeight(image));
++			CGContextSetBlendMode(world->context, kCGBlendModeCopy);
++			CGContextDrawImage(world->context, rect, image);
++			CGContextFlush(world->context);
++			CGImageRelease(image);
++			status = noErr;
++		}
++	}
++	pthread_mutex_unlock(&graphics_lock);
++	return status;
++}
++
++static struct graphics_exporter *graphics_exporter(g32 handle)
++{
++	struct graphics_exporter *item = graphics_exporters;
++	while (item && item->handle != handle) item = item->next;
++	return item;
++}
++
++static int w_OpenADefaultComponent(uint32_t type, uint32_t subtype, g32 *out)
++{
++	if (!out) return paramErr;
++	if (type != 'grex' || subtype != 'JPEG') return unimpErr;
++	struct graphics_exporter *exporter = malloc(sizeof *exporter);
++	g32 handle = exporter ? gcalloc(1, sizeof(g32)) : 0;
++	if (!handle) {
++		free(exporter);
++		return memFullErr;
++	}
++	pthread_mutex_lock(&graphics_lock);
++	*exporter = (struct graphics_exporter){.handle = handle, .next = graphics_exporters};
++	graphics_exporters = exporter;
++	pthread_mutex_unlock(&graphics_lock);
++	*out = handle;
++	return noErr;
++}
++
++static int w_GraphicsExportSetInputCGImage(g32 handle, CGImageRef image)
++{
++	if (!image) return paramErr;
++	pthread_mutex_lock(&graphics_lock);
++	struct graphics_exporter *exporter = graphics_exporter(handle);
++	int status = exporter ? noErr : paramErr;
++	if (exporter) {
++		CGImageRetain(image);
++		CGImageRelease(exporter->image);
++		exporter->image = image;
++	}
++	pthread_mutex_unlock(&graphics_lock);
++	return status;
++}
++
++static int w_GraphicsExportSetOutputDataReference(g32 handle, g32 ref, uint32_t type)
++{
++	CFURLRef url = copy_file_data_url(ref, type);
++	if (!url) return paramErr;
++	pthread_mutex_lock(&graphics_lock);
++	struct graphics_exporter *exporter = graphics_exporter(handle);
++	if (exporter) {
++		CFURLRef prior = exporter->url;
++		exporter->url = url;
++		url = prior;
++	}
++	int status = exporter ? noErr : paramErr;
++	pthread_mutex_unlock(&graphics_lock);
++	if (url) CFRelease(url);
++	return status;
++}
++
++static int write_jpeg(CFURLRef url, CGImageRef image, uint32_t *written)
++{
++	char path[PATH_MAX], temporary[PATH_MAX];
++	if (!CFURLGetFileSystemRepresentation(url, true, (UInt8 *)path, sizeof path) ||
++	    snprintf(temporary, sizeof temporary, "%s.mac32.XXXXXX", path) >= sizeof temporary)
++		return bdNamErr;
++	CFMutableDataRef buffer = CFDataCreateMutable(NULL, 0);
++	if (!buffer) return memFullErr;
++	CGImageDestinationRef destination = CGImageDestinationCreateWithData(buffer, CFSTR("public.jpeg"), 1, NULL);
++	bool encoded = false;
++	if (destination) {
++		CGImageDestinationAddImage(destination, image, NULL);
++		encoded = CGImageDestinationFinalize(destination);
++		CFRelease(destination);
++	}
++	CFIndex length = CFDataGetLength(buffer);
++	int status = writErr;
++	if (encoded && length > 0 && (uint64_t)length <= UINT32_MAX) {
++		// Write to the same directory and replace the destination only on success.
++		int file = mkstemp(temporary);
++		if (file >= 0) {
++			CFIndex offset = 0;
++			while (offset < length) {
++				ssize_t size = write(file, CFDataGetBytePtr(buffer) + offset, length - offset);
++				if (size < 0 && errno == EINTR) continue;
++				if (size <= 0) break;
++				offset += size;
++			}
++			if (!close(file) && offset == length && !rename(temporary, path)) {
++				if (written) *written = (uint32_t)length;
++				status = noErr;
++			} else {
++				unlink(temporary);
++			}
++		}
++	}
++	CFRelease(buffer);
++	return status;
++}
++
++static int w_GraphicsExportDoExport(g32 handle, uint32_t *written)
++{
++	pthread_mutex_lock(&graphics_lock);
++	struct graphics_exporter *exporter = graphics_exporter(handle);
++	CGImageRef image = exporter && exporter->image ? CGImageRetain(exporter->image) : NULL;
++	CFURLRef url = exporter && exporter->url ? CFRetain(exporter->url) : NULL;
++	pthread_mutex_unlock(&graphics_lock);
++	int status = image && url ? write_jpeg(url, image, written) : paramErr;
++	CGImageRelease(image);
++	if (url) CFRelease(url);
++	return status;
++}
++
++static void w_MoviesTask(g32 movie, int32_t milliseconds)
++{
++	(void)milliseconds;
++	// NULL services all open legacy Movie instances. There are none in this runtime.
++	if (movie) die("MoviesTask: legacy Movie instances are not implemented");
++}
++
+ static struct hfn media[] = {
++	R("_QTGetTimeInterval", t_QTGetTimeInterval),
++	R("_QTMakeTimeWithTimeInterval", t_QTMakeTimeWithTimeInterval),
++	G("_MoviesTask", w_MoviesTask, "v:ui"),
++	G("_QTNewDataReferenceFromFSRef", w_QTNewDataReferenceFromFSRef, "i:pupp"),
++	G("_QTNewDataReferenceFromFullPathCFString", w_QTNewDataReferenceFromFullPathCFString, "i:oiupp"),
++	G("_GetGraphicsImporterForDataRef", w_GetGraphicsImporterForDataRef, "i:uup"),
++	G("_GraphicsImportCreateCGImage", w_GraphicsImportCreateCGImage, "i:upu"),
++	G("_GraphicsImportGetNaturalBounds", w_GraphicsImportGetNaturalBounds, "i:up"),
++	G("_GraphicsImportGetImageCount", w_GraphicsImportGetImageCount, "i:up"),
++	G("_GraphicsImportSetImageIndex", w_GraphicsImportSetImageIndex, "i:uu"),
++	G("_GraphicsImportGetQuality", w_GraphicsImportGetQuality, "i:up"),
++	G("_GraphicsImportGetImageDescription", w_GraphicsImportGetImageDescription, "i:up"),
++	G("_SetIdentityMatrix", w_SetIdentityMatrix, "v:p"),
++	G("_GraphicsImportGetDefaultMatrix", w_GraphicsImportGetMatrix, "i:up"),
++	G("_GraphicsImportGetMatrix", w_GraphicsImportGetMatrix, "i:up"),
++	G("_GraphicsImportSetMatrix", w_GraphicsImportSetMatrix, "i:up"),
++	G("_QTNewGWorldFromPtr", w_QTNewGWorldFromPtr, "i:pupuuupi"),
++	G("_DisposeGWorld", w_DisposeGWorld, "v:u"),
++	G("_GraphicsImportSetGWorld", w_GraphicsImportSetGWorld, "i:uuu"),
++	G("_GraphicsImportSetDestRect", w_GraphicsImportSetDestRect, "i:up"),
++	G("_GraphicsImportDraw", w_GraphicsImportDraw, "i:u"),
++	G("_OpenADefaultComponent", w_OpenADefaultComponent, "i:uup"),
++	G("_GraphicsExportSetInputCGImage", w_GraphicsExportSetInputCGImage, "i:uo"),
++	G("_GraphicsExportSetOutputDataReference", w_GraphicsExportSetOutputDataReference, "i:uuu"),
++	G("_GraphicsExportDoExport", w_GraphicsExportDoExport, "i:up"),
+ 	D("_kCMTimeZero", sizeof(CMTime), init_time_zero),
+ 	R("_CMTimeCompare", t_CMTimeCompare), R("_CMTimeGetSeconds", t_CMTimeGetSeconds),
+ 	R("_CMTimeMakeWithSeconds", t_CMTimeMakeWithSeconds), R("_CMTimeRangeMake", t_CMTimeRangeMake),
+@@ -184,11 +838,21 @@ static struct hfn media[] = {
+ 	G("_CMBlockBufferCopyDataBytes", CMBlockBufferCopyDataBytes, "i:ouup"),
+ 	G("_CMBlockBufferGetDataLength", CMBlockBufferGetDataLength, "u:o"),
+ 	G("_CVPixelBufferGetTypeID", CVPixelBufferGetTypeID, "u:"),
++	G("_CVPixelBufferCreate", CVPixelBufferCreate, "i:ouuuoO"),
++	G("_CVPixelBufferRetain", CVPixelBufferRetain, "o:o"),
++	G("_CVPixelBufferRelease", CVPixelBufferRelease, "v:o"),
+ 	G("_CVImageBufferGetColorSpace", CVImageBufferGetColorSpace, "o:o"),
+ 	G("_CVPixelBufferGetBytesPerRow", CVPixelBufferGetBytesPerRow, "u:o"),
++	G("_CVPixelBufferGetBytesPerRowOfPlane", CVPixelBufferGetBytesPerRowOfPlane, "u:ou"),
+ 	G("_CVPixelBufferLockBaseAddress", guest_pixel_lock, "i:ol"),
+ 	G("_CVPixelBufferGetBaseAddress", guest_pixel_base, "u:o"),
++	G("_CVPixelBufferGetBaseAddressOfPlane", guest_pixel_base_of_plane, "u:ou"),
+ 	G("_CVPixelBufferUnlockBaseAddress", guest_pixel_unlock, "i:ol"),
+ };
+ 
+-void thunks_media_init(void) { REGISTER(media); }
++void thunks_media_init(void)
++{
++	extern void thunks_qtkit_init(void);
++	REGISTER(media);
++	thunks_qtkit_init();
++}
+diff --git a/src/objc.m b/src/objc.m
+index 9cb3010..31f0013 100644
+--- a/src/objc.m
++++ b/src/objc.m
+@@ -280,6 +280,7 @@ static enum st_kind struct_kind(const char *t)
+ 
+ static size_t media_struct_size(const char *type)
+ {
++	if (!strncmp(type, "{QTTime=", 8)) return 16;
+ 	// CoreMedia stores these fields at the same offsets on i386 and x86-64.
+ 	if (!strncmp(type, "{CMTime=", 8) || !strcmp(type, "{?=qiIq}")) return sizeof(CMTime);
+ 	if (!strncmp(type, "{CMTimeRange=", 13) || !strcmp(type, "{?={?=qiIq}{?=qiIq}}"))
+@@ -571,13 +572,24 @@ static int ui_on_main(id target, const char *sel)
+ 
+ extern int showdown_eon_patch_active(void);
+ extern int grid_quicktime_diagnostic(void);
++extern int mac32_cgl_lock_held(CGLContextObj);
+ 
+ static void call_host(id target, Class super_cls, SEL hsel, const char *selname,
+ 		      const uint32_t *ga, struct hres *r, g32 sret)
+ {
+-	if (showdown_eon_patch_active() && ![NSThread isMainThread] &&
++	if (![NSThread isMainThread] &&
+ 	    (!strcmp(selname, "setView:") || !strcmp(selname, "update")) &&
+ 	    [target isKindOfClass:[NSOpenGLContext class]]) {
++		if (!strcmp(selname, "update")) {
++			CGLContextObj cgl = [(NSOpenGLContext *)target CGLContextObj];
++			// The caller must keep holding its lock while refreshing the drawable.
++			// AppKit's update would try to take the same lock on the main thread.
++			if (mac32_cgl_lock_held(cgl)) {
++				CGLError status = CGLUpdateContext(cgl);
++				if (status != kCGLNoError) LOG("CGLUpdateContext -> %d\n", status);
++				return;
++			}
++		}
+ 		// Updating the AppKit drawable must run on the main thread. Keep
+ 		// the rendering context current on the caller rather than moving it.
+ 		dispatch_sync(dispatch_get_main_queue(), ^{
+@@ -1938,7 +1950,17 @@ static void t_CFRunLoopPerformBlock(uint32_t *args, struct hres *r)
+ 		block_release(b);
+ 	});
+ }
+-static void t_dispatch_get_main_queue(uint32_t *args, struct hres *r) { (void)args; RET(main_q); }
++static void t_dispatch_get_main_queue(uint32_t *args, struct hres *r)
++{
++	(void)args;
++	RET(host_lookup("__dispatch_main_q"));
++}
++static void t_dispatch_get_current_queue(uint32_t *args, struct hres *r)
++{
++	(void)args;
++	dispatch_queue_t queue = dispatch_get_current_queue();
++	RET(queue == dispatch_get_main_queue() ? host_lookup("__dispatch_main_q") : hobj_wrap(queue));
++}
+ 
+ // ---- AppKit / Foundation constants ------------------------------------------------
+ #define NSCONST(sym) static void init_##sym(g32 a) { U32(a) = objc_wrap((id)sym); }
+@@ -1990,6 +2012,7 @@ static struct hfn objc_fns[] = {
+ 	R("__Block_object_assign", t_Block_object_assign), R("__Block_object_dispose", t_Block_object_dispose),
+ 	R("__Block_copy", t_Block_copy), R("__Block_release", t_Block_release),
+ 	D("__dispatch_main_q", 128, init_main_q), R("_dispatch_get_main_queue", t_dispatch_get_main_queue),
++	R("_dispatch_get_current_queue", t_dispatch_get_current_queue),
+ 	R("_dispatch_async", t_dispatch_async), R("_dispatch_sync", t_dispatch_sync),
+ 	R("_dispatch_after", t_dispatch_after),
+ 	R("_dispatch_async_f", t_dispatch_async_f), R("_dispatch_sync_f", t_dispatch_sync_f),
+diff --git a/src/pthread.c b/src/pthread.c
+index 6ba742f..3eda9ea 100644
+--- a/src/pthread.c
++++ b/src/pthread.c
+@@ -240,6 +240,28 @@ struct start { g32 fn, arg, rec; uint32_t stack; dispatch_semaphore_t go; };
+ static pthread_mutex_t susp_lock = PTHREAD_MUTEX_INITIALIZER;
+ static struct { mach_port_t port; dispatch_semaphore_t go; } suspended[64];
+ 
++static kern_return_t w_thread_info(thread_act_t port, thread_flavor_t flavor,
++	thread_info_t info, mach_msg_type_number_t *count)
++{
++	if (flavor != THREAD_BASIC_INFO) return thread_info(port, flavor, info, count);
++
++	// A guest thread created suspended is held at the start gate without
++	// increasing its native Mach suspend count. Report that guest suspension.
++	pthread_mutex_lock(&susp_lock);
++	kern_return_t status = thread_info(port, flavor, info, count);
++	if (status == KERN_SUCCESS && *count >= THREAD_BASIC_INFO_COUNT) {
++		for (size_t i = 0; i < sizeof suspended / sizeof suspended[0]; i++) {
++			if (!suspended[i].go || suspended[i].port != port) continue;
++			thread_basic_info_t basic = (thread_basic_info_t)info;
++			basic->suspend_count++;
++			basic->run_state = TH_STATE_UNINTERRUPTIBLE;
++			break;
++		}
++	}
++	pthread_mutex_unlock(&susp_lock);
++	return status;
++}
++
+ static void *thread_main(void *p)
+ {
+ 	struct start s = *(struct start *)p;
+@@ -482,6 +504,8 @@ static int w_GetThreadCurrentTaskRef(g32 *out)
+ 	return status;
+ }
+ 
++static int w_YieldToAnyThread(void) { return YieldToAnyThread(); }
++
+ // The application thread is the only Carbon Thread Manager thread currently
+ // represented by mac32. POSIX workers are not registered Carbon threads.
+ static pthread_mutex_t terminator_lock = PTHREAD_MUTEX_INITIALIZER;
+@@ -656,11 +680,13 @@ static struct hfn pth[] = {
+ 	R("_pthread_attr_setinheritsched", t_attr_setinheritsched), R("_pthread_attr_getinheritsched", t_attr_getinheritsched),
+ 	R("_pthread_create", t_create), R("_pthread_create_suspended_np", t_create_suspended),
+ 	G("_thread_suspend", cpu_guest_thread_suspend, "i:u"),
++	G("_thread_info", w_thread_info, "i:uipp"),
+ 	G("_thread_get_state", cpu_guest_thread_state, "i:uipp"),
+ 	R("_thread_resume", t_thread_resume), R("_thread_policy_set", t_thread_policy_set), R("_pthread_join", t_join), R("_pthread_detach", t_detach),
+ 	R("_pthread_self", t_self), R("_pthread_equal", t_equal), R("_pthread_kill", t_kill),
+ 	G("_GetCurrentThread", w_GetCurrentThread, "i:p"),
+ 	G("_GetThreadCurrentTaskRef", w_GetThreadCurrentTaskRef, "i:p"),
++	G("_YieldToAnyThread", w_YieldToAnyThread, "i:"),
+ 	G("_SetThreadTerminator", w_SetThreadTerminator, "i:uuu"),
+ 	R("_pthread_get_stackaddr_np", t_get_stackaddr_np), R("_pthread_get_stacksize_np", t_get_stacksize_np),
+ 	G("_semaphore_create", semaphore_create, "i:upii"),
+diff --git a/src/qtkit.m b/src/qtkit.m
+new file mode 100644
+index 0000000..d592ffe
+--- /dev/null
++++ b/src/qtkit.m
+@@ -0,0 +1,345 @@
++#import <AVFoundation/AVFoundation.h>
++#import <QuartzCore/QuartzCore.h>
++#include "thunks.h"
++
++typedef struct QTTime {
++	int64_t value;
++	int32_t scale;
++	int32_t flags;
++} QTTime;
++
++_Static_assert(sizeof(QTTime) == 16, "QTTime must match the guest layout");
++
++static QTTime qt_time(CMTime time)
++{
++	return CMTIME_IS_NUMERIC(time) ? (QTTime){time.value, time.timescale, 0}
++		: (QTTime){0, 0, 1};
++}
++
++#define QT_KEY(name) \
++	static NSString *const name = @#name; \
++	static void init_##name(g32 slot) { *(g32 *)G2H(slot) = hobj_wrap(name); }
++QT_KEY(QTMovieURLAttribute)
++QT_KEY(QTMovieDataAttribute)
++QT_KEY(QTMovieOpenForPlaybackAttribute)
++QT_KEY(QTMovieOpenAsyncOKAttribute)
++QT_KEY(QTMovieNaturalSizeAttribute)
++QT_KEY(QTMovieHasDurationAttribute)
++QT_KEY(QTMovieDurationAttribute)
++QT_KEY(kQTVisualContextPixelBufferAttributesKey)
++static void init_QTMediaTypeSound(g32 slot) { *(g32 *)G2H(slot) = hobj_wrap(AVMediaTypeAudio); }
++#undef QT_KEY
++
++@interface NSValue (Mac32QTTime)
++- (QTTime)QTTimeValue;
++@end
++
++@implementation NSValue (Mac32QTTime)
++- (QTTime)QTTimeValue
++{
++	QTTime time = {0, 0, 1};
++	if (!strcmp(self.objCType, @encode(QTTime))) [self getValue:&time size:sizeof time];
++	return time;
++}
++@end
++
++@interface Mac32QTVisualContext : NSObject {
++	AVPlayerItemVideoOutput *_output;
++	AVPlayerItem *_item;
++	OSType _pixelFormat;
++	CVPixelBufferRef _pendingImage;
++	uint64_t _pendingHostTime;
++}
++- (instancetype)initWithAttributes:(NSDictionary *)attributes;
++- (void)setItem:(AVPlayerItem *)item;
++- (void)discardImage;
++- (BOOL)hasNewImage:(const CVTimeStamp *)stamp;
++- (CVPixelBufferRef)copyImage:(const CVTimeStamp *)stamp;
++@end
++
++@implementation Mac32QTVisualContext
++- (instancetype)initWithAttributes:(NSDictionary *)attributes
++{
++	self = [super init];
++	if (!self) return nil;
++	_output = [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:attributes];
++	if (!_output) {
++		[self release];
++		return nil;
++	}
++	_output.suppressesPlayerRendering = YES;
++	_pixelFormat = [attributes[(NSString *)kCVPixelBufferPixelFormatTypeKey] unsignedIntValue];
++	return self;
++}
++
++- (void)setItem:(AVPlayerItem *)item
++{
++	@synchronized (self) {
++		if (_item == item) return;
++		[self discardImage];
++		[_item removeOutput:_output];
++		[_item release];
++		_item = [item retain];
++		[_item addOutput:_output];
++	}
++}
++
++- (void)discardImage
++{
++	@synchronized (self) {
++		if (_pendingImage) CVPixelBufferRelease(_pendingImage);
++		_pendingImage = NULL;
++	}
++}
++
++static uint64_t host_time(const CVTimeStamp *stamp)
++{
++	uint64_t time = 0;
++	if (stamp) memcpy(&time, &stamp->hostTime, sizeof time);
++	return time;
++}
++
++- (CMTime)itemTime:(const CVTimeStamp *)stamp
++{
++	if (!stamp) return [_output itemTimeForHostTime:CACurrentMediaTime()];
++	CVTimeStamp aligned;
++	memcpy(&aligned, stamp, sizeof aligned);
++	if (aligned.flags & kCVTimeStampHostTimeValid)
++		return [_output itemTimeForCVTimeStamp:aligned];
++	return kCMTimeInvalid;
++}
++
++- (BOOL)hasNewImage:(const CVTimeStamp *)stamp
++{
++	@synchronized (self) {
++		if (!_item) return NO;
++		uint64_t requested = host_time(stamp);
++		if (_pendingImage && _pendingHostTime == requested) return YES;
++		[self discardImage];
++		CMTime time = [self itemTime:stamp];
++		if (![_output hasNewPixelBufferForItemTime:time]) return NO;
++		// AVFoundation can report that an initial empty frame is new.
++		_pendingImage = [self copyPixelBufferForTime:time];
++		_pendingHostTime = requested;
++		return _pendingImage != NULL;
++	}
++}
++
++- (CVPixelBufferRef)copyPixelBufferForTime:(CMTime)time
++{
++	CVPixelBufferRef image = [_output copyPixelBufferForItemTime:time itemTimeForDisplay:NULL];
++	if (image && CVPixelBufferGetPixelFormatType(image) != _pixelFormat) {
++		CVPixelBufferRelease(image);
++		return NULL;
++	}
++	return image;
++}
++
++- (CVPixelBufferRef)copyImage:(const CVTimeStamp *)stamp
++{
++	@synchronized (self) {
++		if (_pendingImage && (!stamp || _pendingHostTime == host_time(stamp))) {
++			CVPixelBufferRef image = _pendingImage;
++			_pendingImage = NULL;
++			return image;
++		}
++		[self discardImage];
++		return _item ? [self copyPixelBufferForTime:[self itemTime:stamp]] : NULL;
++	}
++}
++
++- (void)dealloc
++{
++	[self setItem:nil];
++	[self discardImage];
++	[_output release];
++	[super dealloc];
++}
++@end
++
++@interface QTMovie : NSObject {
++	AVURLAsset *_asset;
++	AVPlayer *_player;
++	Mac32QTVisualContext *_visualContext;
++	NSSize _naturalSize;
++	QTTime _duration;
++	CMTime _seekTarget;
++	uint64_t _seekGeneration;
++}
++- (instancetype)initWithAttributes:(NSDictionary *)attributes error:(NSError **)error;
++- (void)setVisualContext:(Mac32QTVisualContext *)context;
++@end
++
++@implementation QTMovie
+++ (instancetype)movie { return [[[self alloc] init] autorelease]; }
++
++- (instancetype)initWithAttributes:(NSDictionary *)attributes error:(NSError **)error
++{
++	self = [super init];
++	if (!self) return nil;
++	if (error) *error = nil;
++	NSURL *url = attributes[QTMovieURLAttribute];
++	if ([url isKindOfClass:[NSURL class]] && url.fileURL &&
++	    [[NSFileManager defaultManager] isReadableFileAtPath:url.path]) {
++		_asset = [[AVURLAsset alloc] initWithURL:url
++			options:@{AVURLAssetPreferPreciseDurationAndTimingKey: @YES}];
++		AVAssetTrack *video = [[_asset tracksWithMediaType:AVMediaTypeVideo] firstObject];
++		_duration = qt_time(_asset.duration);
++		if (video && !_duration.flags) {
++			CGSize size = CGSizeApplyAffineTransform(video.naturalSize, video.preferredTransform);
++			_naturalSize = NSMakeSize(fabs(size.width), fabs(size.height));
++			_player = [[AVPlayer alloc] initWithPlayerItem:[AVPlayerItem playerItemWithAsset:_asset]];
++			if (_player) {
++				LOG("QTMovie: opened %s (%g x %g, %.3f s)\n", url.fileSystemRepresentation,
++					_naturalSize.width, _naturalSize.height, CMTimeGetSeconds(_asset.duration));
++				return self;
++			}
++		}
++	}
++	if (error)
++		*error = [NSError errorWithDomain:AVFoundationErrorDomain code:AVErrorFileFormatNotRecognized
++			userInfo:@{NSLocalizedDescriptionKey: @"Unable to open a local QuickTime video."}];
++	[self release];
++	return nil;
++}
++
++- (id)attributeForKey:(NSString *)key
++{
++	if ([key isEqualToString:QTMovieNaturalSizeAttribute]) return [NSValue valueWithSize:_naturalSize];
++	if ([key isEqualToString:QTMovieDurationAttribute])
++		return [NSValue valueWithBytes:&_duration objCType:@encode(QTTime)];
++	if ([key isEqualToString:QTMovieHasDurationAttribute]) return _duration.scale > 0 ? @YES : nil;
++	return nil;
++}
++
++- (void)setVisualContext:(Mac32QTVisualContext *)context
++{
++	if (_visualContext == context) return;
++	[_visualContext setItem:nil];
++	[_visualContext release];
++	_visualContext = [context retain];
++	[_visualContext setItem:_player.currentItem];
++}
++
++- (void)setRate:(float)rate { _player.rate = rate; }
++- (void)setVolume:(float)volume { _player.volume = volume; }
++- (QTTime)currentTime
++{
++	@synchronized (self) {
++		if (CMTIME_IS_NUMERIC(_seekTarget)) return qt_time(_seekTarget);
++	}
++	return qt_time(_player ? _player.currentTime : kCMTimeInvalid);
++}
++- (void)setCurrentTime:(QTTime)time
++{
++	if (!_player || time.scale <= 0 || (time.flags & 1)) return;
++	CMTime target = CMTimeMaximum(kCMTimeZero, CMTimeMake(time.value, time.scale));
++	target = CMTimeMinimum(target, CMTimeMake(_duration.value, _duration.scale));
++	[_visualContext discardImage];
++	@synchronized (self) {
++		// QTKit exposes the new playhead immediately; AVPlayer may still be
++		// preparing the item. Only the latest seek may clear its target.
++		_seekTarget = target;
++		uint64_t generation = ++_seekGeneration;
++		[_player seekToTime:target toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero
++			completionHandler:^(BOOL finished) {
++				@synchronized (self) {
++					if (generation == _seekGeneration) _seekTarget = kCMTimeInvalid;
++				}
++			}];
++	}
++}
++- (void)gotoBeginning { [self setCurrentTime:(QTTime){0, 600, 0}]; }
++- (void)stepForward
++{
++	QTTime time = [self currentTime];
++	if (time.scale <= 0 || (time.flags & 1)) return;
++	CMTime previous = CMTimeMake(time.value, time.scale);
++	AVAssetTrack *video = [_asset tracksWithMediaType:AVMediaTypeVideo].firstObject;
++	AVSampleCursor *cursor = [video makeSampleCursorWithPresentationTimeStamp:previous];
++	if (!cursor) {
++		[_player.currentItem stepByCount:1];
++		return;
++	}
++	// Seek to the next presentation timestamp instead of queuing a native step.
++	CMTime next = cursor.presentationTimeStamp;
++	if (CMTimeCompare(next, previous) <= 0 && [cursor stepInPresentationOrderByCount:1] == 1)
++		next = cursor.presentationTimeStamp;
++	if (CMTIME_IS_NUMERIC(next) && CMTimeCompare(next, previous) > 0)
++		[self setCurrentTime:qt_time(next)];
++}
++
++- (NSArray *)tracksOfMediaType:(NSString *)type
++{
++	NSMutableArray *matches = [NSMutableArray array];
++	for (AVPlayerItemTrack *track in _player.currentItem.tracks)
++		if ([track.assetTrack.mediaType isEqualToString:type]) [matches addObject:track];
++	return matches;
++}
++
++- (void)dealloc
++{
++	[_player pause];
++	[self setVisualContext:nil];
++	[_player release];
++	[_asset release];
++	[super dealloc];
++}
++@end
++
++static int w_QTPixelBufferContextCreate(CFAllocatorRef allocator, NSDictionary *options,
++	Mac32QTVisualContext **result)
++{
++	if (!result) return paramErr;
++	*result = nil;
++	NSDictionary *attributes = options[kQTVisualContextPixelBufferAttributesKey];
++	if (![attributes isKindOfClass:[NSDictionary class]]) return paramErr;
++	NSNumber *format = attributes[(NSString *)kCVPixelBufferPixelFormatTypeKey];
++	NSNumber *width = attributes[(NSString *)kCVPixelBufferWidthKey];
++	NSNumber *height = attributes[(NSString *)kCVPixelBufferHeightKey];
++	if (width.intValue <= 0 || height.intValue <= 0 || !format) return paramErr;
++	CVPixelBufferRef probe = NULL;
++	CVReturn status = CVPixelBufferCreate(NULL, width.unsignedIntValue, height.unsignedIntValue,
++		format.unsignedIntValue, (CFDictionaryRef)attributes, &probe);
++	if (status != kCVReturnSuccess) return status;
++	CVPixelBufferRelease(probe);
++	*result = [[Mac32QTVisualContext alloc] initWithAttributes:attributes];
++	return *result ? noErr : memFullErr;
++}
++
++static Boolean w_QTVisualContextIsNewImageAvailable(Mac32QTVisualContext *context, const CVTimeStamp *stamp)
++{
++	@autoreleasepool { return [context hasNewImage:stamp]; }
++}
++
++static int w_QTVisualContextCopyImageForTime(Mac32QTVisualContext *context, CFAllocatorRef allocator,
++	const CVTimeStamp *stamp, CVPixelBufferRef *image)
++{
++	if (!image) return paramErr;
++	@autoreleasepool { *image = [context copyImage:stamp]; }
++	return *image ? noErr : kCVReturnError;
++}
++
++// AVPlayer delivers frames independently of the caller's event-loop polling.
++static void w_QTVisualContextTask(Mac32QTVisualContext *context) { (void)context; }
++static void w_QTVisualContextRelease(Mac32QTVisualContext *context) { [context release]; }
++
++#define QT_CONST(name) D("_" #name, 4, init_##name)
++static struct hfn qtkit[] = {
++	QT_CONST(QTMovieURLAttribute),
++	QT_CONST(QTMovieDataAttribute),
++	QT_CONST(QTMovieOpenForPlaybackAttribute),
++	QT_CONST(QTMovieOpenAsyncOKAttribute),
++	QT_CONST(QTMovieNaturalSizeAttribute),
++	QT_CONST(QTMovieHasDurationAttribute),
++	QT_CONST(QTMovieDurationAttribute),
++	QT_CONST(QTMediaTypeSound),
++	QT_CONST(kQTVisualContextPixelBufferAttributesKey),
++	G("_QTPixelBufferContextCreate", w_QTPixelBufferContextCreate, "i:ooO"),
++	G("_QTVisualContextIsNewImageAvailable", w_QTVisualContextIsNewImageAvailable, "b:op"),
++	G("_QTVisualContextCopyImageForTime", w_QTVisualContextCopyImageForTime, "i:oopO"),
++	G("_QTVisualContextTask", w_QTVisualContextTask, "v:o"),
++	G("_QTVisualContextRelease", w_QTVisualContextRelease, "v:o"),
++};
++
++void thunks_qtkit_init(void) { REGISTER(qtkit); }

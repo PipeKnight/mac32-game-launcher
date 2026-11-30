@@ -1,0 +1,73 @@
+--- /dev/null
++++ b/patches/grid_timedwait.c
+@@ -0,0 +1,31 @@
++#include "../src/patches.h"
++#include <stdatomic.h>
++
++extern int macho_section(struct image *, const char *, const char *, g32 *, uint32_t *);
++
++static _Atomic g32 deadline_caller;
++
++int grid_timedwait_normalize_deadline(g32 caller)
++{
++	return caller && caller == atomic_load_explicit(&deadline_caller, memory_order_relaxed);
++}
++
++static int apply(struct image *image)
++{
++	// Return address of the async file handler's timed wait, relative to __text.
++	const uint32_t offset = 0xa05e75 - 0x26f0;
++	g32 text;
++	uint32_t size;
++	if (!macho_section(image, "__TEXT", "__text", &text, &size) || offset >= size)
++		return 0;
++	atomic_store_explicit(&deadline_caller, text + offset, memory_order_relaxed);
++	return 1;
++}
++
++const struct guest_patch patch_grid_timedwait = {
++	.library = "GRID",
++	.sha256 = "e49717a8049e84efb8790ef4a7e61a5a49badf57c4fcd96e159bf3ad746ff224",
++	.game = "GRID standalone, loose-data edition",
++	.what = "normalize async file-handler wait deadlines",
++	.apply = apply,
++};
+--- a/src/patches.c
++++ b/src/patches.c
+@@ -11,6 +11,7 @@
+ extern const struct guest_patch patch_showdown_eon;
+ extern const struct guest_patch patch_gta3_cider_options;
+ extern const struct guest_patch patch_lego_display_modes;
++extern const struct guest_patch patch_grid_timedwait;
+ static const struct guest_patch *const all[] = {
+ 	&patch_source2024_vguimatsurface,
+ 	&patch_css2024_launcher,
+@@ -20,6 +21,7 @@
+ 	&patch_showdown_eon,
+ 	&patch_gta3_cider_options,
+ 	&patch_lego_display_modes,
++	&patch_grid_timedwait,
+ };
+ 
+ int patch_jump(struct image *img, const char *fn, struct hfn *h)
+--- a/src/pthread.c
++++ b/src/pthread.c
+@@ -204,10 +204,18 @@
+ 	RET(pthread_cond_wait(host_cond(A(0)), host_mutex(A(1), NULL)));
+ 	note_wait(args, 0);
+ }
++extern int grid_timedwait_normalize_deadline(g32 caller);
++
+ static void t_cond_timedwait(uint32_t *args, struct hres *r)
+ {
+ 	int32_t *g = G2H(A(2));
+ 	struct timespec ts = { g[0], g[1] };
++	// This GRID caller omits the carry and spins with its mutex held on EINVAL.
++	// Preserve the original absolute deadline and leave other callers alone.
++	if (ts.tv_nsec >= 1000000000L && grid_timedwait_normalize_deadline(args[-1])) {
++		ts.tv_sec += ts.tv_nsec / 1000000000L;
++		ts.tv_nsec %= 1000000000L;
++	}
+ 	note_wait(args, 1);
+ 	RET(pthread_cond_timedwait(host_cond(A(0)), host_mutex(A(1), NULL), &ts));
+ 	note_wait(args, 0);

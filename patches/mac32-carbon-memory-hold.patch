@@ -1,0 +1,27 @@
+diff --git a/src/legacy.m b/src/legacy.m
+index 41023de..ddad0e4 100644
+--- a/src/legacy.m
++++ b/src/legacy.m
+@@ -809,6 +809,13 @@ static int32_t w_lrintf(float x) { return (int32_t)lrintf(x); }
+ static int w_fpclassifyd(double x) { return fpclassify(x); }
+ static int w_mlock(void *p, uint32_t n) { return mlock(p, n); }
+ static int w_munlock(void *p, uint32_t n) { return munlock(p, n); }
++// Carbon's OS X Memory Manager compatibility inlines return noErr without wiring pages.
++static int w_HoldMemoryCompatibility(void *address, uint32_t count)
++{
++	(void)address;
++	(void)count;
++	return noErr;
++}
+ static int w_mkstemp(char *t) { return mkstemp(t); }
+ static void w_swab(const void *a, void *b, int n) { swab(a, b, n); }
+ static int w_fchdir(int fd) { return fchdir(fd); }
+@@ -2781,6 +2788,8 @@ static struct hfn legacy_fns[] = {
+ 	R("___vsprintf_chk", t_vsprintf_chk), R("_syslog", t_syslog),
+ 	G("_rint", w_rint, "d:d"), G("_lrint", w_lrint, "i:d"), G("_lrintf", w_lrintf, "i:f"), G("___fpclassifyd", w_fpclassifyd, "i:d"),
+ 	G("_mlock", w_mlock, "i:pu"), G("_munlock", w_munlock, "i:pu"), G("_mkstemp", w_mkstemp, "i:p"),
++	G("_HoldMemory", w_HoldMemoryCompatibility, "i:pu"),
++	G("_UnholdMemory", w_HoldMemoryCompatibility, "i:pu"),
+ 	G("_swab", w_swab, "v:ppi"), G("_fchdir", w_fchdir, "i:i"), G("_setpriority", w_setpriority, "i:iui"),
+ 	G("_putenv", w_putenv, "i:p"), G("_putenv$UNIX2003", w_putenv, "i:p"), G("_link", w_link, "i:pp"),
+ 	G("___popcountsi2", w_popcount, "i:u"), G("_uname", w_uname, "i:p"), G("_srandomdev", w_srandomdev, "v:"),

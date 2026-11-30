@@ -1,0 +1,178 @@
+diff --git a/src/carbon_thunks.c b/src/carbon_thunks.c
+index 2803e08..576845a 100644
+--- a/src/carbon_thunks.c
++++ b/src/carbon_thunks.c
+@@ -106,7 +106,6 @@ static struct hfn carbon[] = {
+ 	G("_PopSymbolicHotKeyMode", PopSymbolicHotKeyMode, "v:p"),
+ 	G("_PostEventToQueue", PostEventToQueue, "i:ooi"),
+ 	G("_ReleaseIconRef", ReleaseIconRef, "i:o"),
+-	G("_RemoveEventLoopTimer", RemoveEventLoopTimer, "i:o"),
+ 	G("_ResError", ResError, "i:"),
+ 	G("_SCDynamicStoreCopyLocalHostName", SCDynamicStoreCopyLocalHostName, "o:o"),
+ 	G("_SCDynamicStoreCreateRunLoopSource", SCDynamicStoreCreateRunLoopSource, "o:ooi"),
+diff --git a/src/legacy.m b/src/legacy.m
+index ddad0e4..2390085 100644
+--- a/src/legacy.m
++++ b/src/legacy.m
+@@ -1060,6 +1060,63 @@ static EventTargetRef w_GetApplicationEventTarget(void) { return GetApplicationE
+ static EventQueueRef w_GetMainEventQueue(void) { return GetMainEventQueue(); }
+ static uint32_t w_GetEventClass(EventRef e) { return GetEventClass(e); }
+ static uint32_t w_GetEventKind(EventRef e) { return GetEventKind(e); }
++
++static bool native_carbon_queue_enabled(void)
++{
++	const char *enabled = getenv("MAC32_NATIVE_CARBON_QUEUE");
++	return enabled && !strcmp(enabled, "1");
++}
++
++// The worker wait only runs guest-installed timers, never the WindowServer or TSM sources.
++#define WORKER_EVENT_MODE CFSTR("mac32.worker-event")
++static const double parked_timer_interval = 30.0 * 365 * 24 * 3600;
++
++struct worker_event_timer {
++	CFRunLoopTimerRef timer;
++	struct worker_event_timer *next;
++};
++static struct worker_event_timer *worker_event_timers;
++static pthread_mutex_t worker_event_timer_lock = PTHREAD_MUTEX_INITIALIZER;
++
++// Caller holds worker_event_timer_lock.
++static struct worker_event_timer **worker_event_timer_link(EventLoopTimerRef timer)
++{
++	struct worker_event_timer **link = &worker_event_timers;
++	while (*link && (EventLoopTimerRef)(*link)->timer != timer) link = &(*link)->next;
++	return link;
++}
++
++static CFAbsoluteTime worker_timer_date(double delay)
++{
++	return CFAbsoluteTimeGetCurrent() + (delay < 0 ? parked_timer_interval : delay);
++}
++
++static OSStatus w_RemoveEventLoopTimer(EventLoopTimerRef timer)
++{
++	pthread_mutex_lock(&worker_event_timer_lock);
++	struct worker_event_timer **link = worker_event_timer_link(timer);
++	struct worker_event_timer *worker = *link;
++	if (worker) *link = worker->next;
++	pthread_mutex_unlock(&worker_event_timer_lock);
++	if (!worker) return RemoveEventLoopTimer(timer);
++	CFRunLoopTimerInvalidate(worker->timer);
++	CFRelease(worker->timer);
++	free(worker);
++	return noErr;
++}
++
++static OSStatus w_SetEventLoopTimerNextFireTime(EventLoopTimerRef timer, double delay)
++{
++	pthread_mutex_lock(&worker_event_timer_lock);
++	struct worker_event_timer *worker = *worker_event_timer_link(timer);
++	CFRunLoopTimerRef native = worker ? CFRetain(worker->timer) : NULL;
++	pthread_mutex_unlock(&worker_event_timer_lock);
++	if (!native) return SetEventLoopTimerNextFireTime(timer, delay);
++	CFRunLoopTimerSetNextFireDate(native, worker_timer_date(delay));
++	CFRelease(native);
++	return noErr;
++}
++
+ static void call_event_timer(EventLoopTimerRef timer, void *context)
+ {
+ 	uint64_t bits = (uintptr_t)context;
+@@ -1071,6 +1128,27 @@ static OSStatus w_InstallEventLoopTimer(EventLoopRef loop, double delay, double
+ {
+ 	if (!callback) return paramErr;
+ 	uint64_t bits = ((uint64_t)callback << 32) | context;
++	if (native_carbon_queue_enabled() && ![NSThread isMainThread] &&
++	    loop && loop == GetCurrentEventLoop()) {
++		if (!timer) return paramErr;
++		struct worker_event_timer *worker = malloc(sizeof *worker);
++		if (!worker) return memFullErr;
++		// Carbon one-shot timers can be rearmed; a non-repeating CF timer is invalidated.
++		double period = interval > 0 ? interval : parked_timer_interval;
++		CFRunLoopTimerRef native = CFRunLoopTimerCreateWithHandler(NULL, worker_timer_date(delay),
++			period, 0, 0, ^(CFRunLoopTimerRef fired) {
++				if (interval <= 0) CFRunLoopTimerSetNextFireDate(fired, worker_timer_date(-1));
++				call_event_timer((EventLoopTimerRef)fired, (void *)(uintptr_t)bits);
++			});
++		if (!native) { free(worker); return memFullErr; }
++		pthread_mutex_lock(&worker_event_timer_lock);
++		*worker = (struct worker_event_timer){native, worker_event_timers};
++		worker_event_timers = worker;
++		pthread_mutex_unlock(&worker_event_timer_lock);
++		CFRunLoopAddTimer(CFRunLoopGetCurrent(), native, WORKER_EVENT_MODE);
++		*timer = (EventLoopTimerRef)native;
++		return noErr;
++	}
+ 	return InstallEventLoopTimer(loop, delay, interval, call_event_timer, (void *)(uintptr_t)bits, timer);
+ }
+ 
+@@ -1079,11 +1157,58 @@ static void w_RunApplicationEventLoop(void)
+ 	[[NSApplication sharedApplication] run];
+ }
+ 
++struct worker_event_filter { uint32_t count; const EventTypeSpec *types; };
++
++static Boolean match_worker_event(EventRef event, void *context)
++{
++	const struct worker_event_filter *filter = context;
++	if (!filter->count) return true;
++	UInt32 event_class = GetEventClass(event), kind = GetEventKind(event);
++	for (uint32_t i = 0; i < filter->count; i++)
++		if (filter->types[i].eventClass == event_class && filter->types[i].eventKind == kind)
++			return true;
++	return false;
++}
++
++static OSStatus receive_worker_event(uint32_t count, const EventTypeSpec *types,
++	double timeout, Boolean pull, EventRef *out)
++{
++	if (!out || (count && !types)) return paramErr;
++	*out = NULL;
++	EventQueueRef queue = GetCurrentEventQueue();
++	struct worker_event_filter filter = {count, types};
++	double deadline = GetCurrentEventTime() + timeout;
++	for (;;) {
++		EventRef event = FindSpecificEventInQueue(queue, match_worker_event, &filter);
++		if (event) {
++			if (pull) {
++				RetainEvent(event);
++				OSStatus status = RemoveEventFromQueue(queue, event);
++				if (status != noErr) {
++					ReleaseEvent(event);
++					return status;
++				}
++			}
++			*out = event;
++			return noErr;
++		}
++		double remaining = timeout < 0 ? 0.01 : deadline - GetCurrentEventTime();
++		if (!(remaining > 0)) return eventLoopTimedOutErr;
++		double slice = remaining < 0.01 ? remaining : 0.01;
++		SInt32 result = CFRunLoopRunInMode(WORKER_EVENT_MODE, slice, true);
++		if (result == kCFRunLoopRunStopped) return eventLoopQuitErr;
++		if (result == kCFRunLoopRunFinished) {
++			struct timespec pause = {.tv_nsec = (long)(slice * 1000000000)};
++			nanosleep(&pause, NULL);
++		}
++	}
++}
++
+ static OSStatus w_ReceiveNextEvent(uint32_t count, const EventTypeSpec *types,
+ 				  double timeout, Boolean pull, EventRef *event)
+ {
+-	const char *enabled = getenv("MAC32_NATIVE_CARBON_QUEUE");
+-	if (!enabled || strcmp(enabled, "1")) return eventLoopTimedOutErr;
++	if (!native_carbon_queue_enabled()) return eventLoopTimedOutErr;
++	if (![NSThread isMainThread]) return receive_worker_event(count, types, timeout, pull, event);
+ 	return ReceiveNextEvent(count, types, timeout, pull, event);
+ }
+ 
+@@ -2667,6 +2792,8 @@ static struct hfn legacy_fns[] = {
+ 	R("_NewDragTrackingHandlerUPP", t_upp_identity), R("_DisposeDragTrackingHandlerUPP", t_nothing),
+ 	R("_NewDragReceiveHandlerUPP", t_upp_identity), R("_DisposeDragReceiveHandlerUPP", t_nothing),
+ 	G("_InstallEventLoopTimer", w_InstallEventLoopTimer, "i:odduuO"),
++	G("_RemoveEventLoopTimer", w_RemoveEventLoopTimer, "i:o"),
++	G("_SetEventLoopTimerNextFireTime", w_SetEventLoopTimerNextFireTime, "i:od"),
+ 	G("_GetCurrentEventLoop", GetCurrentEventLoop, "o:"),
+ 	G("_RunCurrentEventLoop", RunCurrentEventLoop, "i:d"),
+ 	G("_ReceiveNextEvent", w_ReceiveNextEvent, "i:updBO"),

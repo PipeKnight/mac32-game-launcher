@@ -1,0 +1,1339 @@
+diff --git a/src/apple.m b/src/apple.m
+index 86c0465..4f3ced8 100644
+--- a/src/apple.m
++++ b/src/apple.m
+@@ -38,6 +38,12 @@ int toca_quicktime_diagnostic(void)
+ 		CFSTR("ToCA/com.feral.ToCA_HondaCivicDemo"));
+ }
+ 
++int civ4_quicktime_diagnostic(void)
++{
++	return quicktime_diagnostic_for_bundle("MAC32_CIV4_TRACE_AFTER_QUICKTIME_CHECK",
++		CFSTR("com.aspyr.civ4"));
++}
++
+ static int w_Gestalt(uint32_t sel, int32_t *resp)
+ {
+ 	SInt32 value = 0;
+@@ -53,6 +59,10 @@ static int w_Gestalt(uint32_t sel, int32_t *resp)
+ 			value = 0x07000000;
+ 			status = noErr;
+ 			LOG("Honda Civic Demo diagnostic: reporting QuickTime 7.0 to trace the next call; movie playback is not implemented\n");
++		} else if (status && civ4_quicktime_diagnostic()) {
++			value = 0x06000000;
++			status = noErr;
++			LOG("Civilization IV diagnostic: reporting QuickTime 6.0 for the version check only\n");
+ 		}
+ 	}
+ 	if (resp) *resp = value;
+@@ -795,22 +805,7 @@ static void t_io_unsupported(uint32_t *args, struct hres *r) { (void)args; RET(0
+ static int w_CFEqual(CFTypeRef a, CFTypeRef b) { return CFEqual(a, b) ? 1 : 0; }
+ static CFURLRef w_CFURLCreateWithBytes(CFAllocatorRef a, const UInt8 *b, int32_t n, uint32_t enc, CFURLRef base)
+ { return CFURLCreateWithBytes(a, b, n, enc, base); }
+-static void t_CFStringAppendFormat(uint32_t *args, struct hres *r)
+-{
+-	CFStringRef format = hobj_unwrap(A(2));
+-	const char *text = [(__bridge NSString *)format UTF8String];
+-	int length;
+-	char *output = gvformat_objc(text, args + 3, &length, describe_obj);
+-	CFStringRef append = CFStringCreateWithBytes(NULL, (const UInt8 *)output,
+-		length, kCFStringEncodingUTF8, false);
+-	free(output);
+-	if (append) {
+-		CFStringAppend(hobj_unwrap(A(0)), append);
+-		CFRelease(append);
+-	}
+-}
+-
+-static g32 create_formatted_cfstring(g32 allocator, g32 format, const uint32_t *words)
++static CFStringRef create_formatted_cfstring(g32 allocator, g32 format, const uint32_t *words)
+ {
+ 	NSString *f = hobj_unwrap(format);
+ 	if (!f || !words) return 0;
+@@ -819,16 +814,32 @@ static g32 create_formatted_cfstring(g32 allocator, g32 format, const uint32_t *
+ 	CFStringRef result = CFStringCreateWithBytes(hobj_unwrap(allocator), (const UInt8 *)s, n,
+ 		kCFStringEncodingUTF8, false);
+ 	free(s);
+-	return hobj_wrap((void *)result);
++	return result;
++}
++static void append_formatted_cfstring(g32 target, g32 format, const uint32_t *words)
++{
++	CFStringRef suffix = create_formatted_cfstring(0, format, words);
++	if (suffix) {
++		CFStringAppend(hobj_unwrap(target), suffix);
++		CFRelease(suffix);
++	}
++}
++static void t_CFStringAppendFormat(uint32_t *args, struct hres *r)
++{
++	append_formatted_cfstring(A(0), A(2), args + 3);
++}
++static void t_CFStringAppendFormatAndArguments(uint32_t *args, struct hres *r)
++{
++	append_formatted_cfstring(A(0), A(2), G2H(A(3)));
+ }
+ static void t_CFStringCreateWithFormat(uint32_t *args, struct hres *r)
+ {
+-	RET(create_formatted_cfstring(A(0), A(2), args + 3));
++	RET(hobj_wrap((void *)create_formatted_cfstring(A(0), A(2), args + 3)));
+ }
+ static void t_CFStringCreateWithFormatAndArguments(uint32_t *args, struct hres *r)
+ {
+ 	// Darwin i386 va_list is a pointer to the first guest argument word.
+-	RET(create_formatted_cfstring(A(0), A(2), G2H(A(3))));
++	RET(hobj_wrap((void *)create_formatted_cfstring(A(0), A(2), G2H(A(3)))));
+ }
+ // CGRect return: four floats through the hidden pointer on i386
+ static void t_CGDisplayBounds(uint32_t *args, struct hres *r)
+@@ -998,6 +1009,7 @@ static struct hfn apple[] = {
+ 	R("_CFStringCreateWithFormat", t_CFStringCreateWithFormat),
+ 	R("_CFStringCreateWithFormatAndArguments", t_CFStringCreateWithFormatAndArguments),
+ 	R("_CFStringAppendFormat", t_CFStringAppendFormat),
++	R("_CFStringAppendFormatAndArguments", t_CFStringAppendFormatAndArguments),
+ 	G("_CFURLCreateWithBytes", w_CFURLCreateWithBytes, "o:opiuo"),
+ 	R("_CGDisplayBounds", t_CGDisplayBounds),
+ 	R("_CFArrayApplyFunction", t_CFArrayApplyFunction),
+@@ -1059,6 +1071,7 @@ static struct hfn apple[] = {
+ 	G("_IOObjectRelease", IOObjectRelease, "i:u"),
+ 	G("_IORegistryEntryCreateCFProperty", IORegistryEntryCreateCFProperty, "o:uoou"),
+ 	G("_IORegistryEntrySearchCFProperty", IORegistryEntrySearchCFProperty, "o:upoou"),
++	G("_IORegistryEntryGetChildEntry", IORegistryEntryGetChildEntry, "i:upp"),
+ 	G("_IORegistryEntryGetParentEntry", IORegistryEntryGetParentEntry, "i:upp"),
+ 	G("_IORegistryEntryGetName", IORegistryEntryGetName, "i:up"),
+ 	G("_IORegistryEntryFromPath", IORegistryEntryFromPath, "u:up"),
+diff --git a/src/apple2.m b/src/apple2.m
+index e9bbc0d..95999b0 100644
+--- a/src/apple2.m
++++ b/src/apple2.m
+@@ -462,6 +462,7 @@ static int w_CGSetLocalEventsSuppressionInterval(double s) { return CGSetLocalEv
+ static int w_CGEventSourceKeyState(int st, uint32_t key) { return CGEventSourceKeyState(st, (CGKeyCode)key); }
+ static void t_HideMenuBar(uint32_t *args, struct hres *r) { (void)args; (void)r; [NSMenu setMenuBarVisible:NO]; }
+ static void t_ShowMenuBar(uint32_t *args, struct hres *r) { (void)args; (void)r; [NSMenu setMenuBarVisible:YES]; }
++static bool w_IsMenuBarVisible(void) { return [NSMenu menuBarVisible]; }
+ static void t_NSPointInRect(uint32_t *args, struct hres *r)
+ {
+ 	RET(NSPointInRect(NSMakePoint(F32(A(0)), F32(A(1))), NSMakeRect(F32(A(2)), F32(A(3)), F32(A(4)), F32(A(5)))));
+@@ -543,7 +544,8 @@ static struct hfn apple2_fns[] = {
+ 	G("_CFRunLoopRun", CFRunLoopRun, "v:"),
+ 	G("_CGSetLocalEventsSuppressionInterval", w_CGSetLocalEventsSuppressionInterval, "i:d"),
+ 	G("_CGEventSourceKeyState", w_CGEventSourceKeyState, "i:iu"),
+-	R("_HideMenuBar", t_HideMenuBar), R("_ShowMenuBar", t_ShowMenuBar), R("_UpdateSystemActivity", t_zero),
++	R("_HideMenuBar", t_HideMenuBar), R("_ShowMenuBar", t_ShowMenuBar),
++	G("_IsMenuBarVisible", w_IsMenuBarVisible, "b:"), R("_UpdateSystemActivity", t_zero),
+ 	R("_NSPointInRect", t_NSPointInRect),
+ 	G("_NSIsEmptyRect", NSIsEmptyRect, "b:R"),
+ 
+diff --git a/src/audio.c b/src/audio.c
+index 78eb029..3f4f42d 100644
+--- a/src/audio.c
++++ b/src/audio.c
+@@ -529,6 +529,8 @@ static void t_AudioUnitRender(uint32_t *args, struct hres *r)
+ 	RET(status);
+ }
+ 
++extern int civ4_quicktime_diagnostic(void);
++
+ static void t_FindNextComponent(uint32_t *args, struct hres *r)
+ {
+ 	// (Component previous, ComponentDescription *): the description has the
+@@ -544,6 +546,9 @@ static void t_FindNextComponent(uint32_t *args, struct hres *r)
+ 	AudioComponent c = AudioComponentFindNext(A(0) ? hobj_unwrap(A(0)) : NULL, &d);
+ 	if (d.componentType == 'imdc')
+ 		LOG("Component Manager: FindNextComponent(imdc) %s\n", c ? "found a component" : "found no component");
++	if (civ4_quicktime_diagnostic())
++		LOG("Civilization IV diagnostic: FindNextComponent(type=%#010x, subtype=%#010x) -> %s\n",
++		    d.componentType, d.componentSubType, c ? "found" : "not found");
+ 	RET(c ? hobj_wrap(c) : 0);
+ }
+ static void t_GetComponentInfo(uint32_t *args, struct hres *r)
+@@ -858,6 +863,16 @@ static OSStatus w_AudioFileClose(struct guest_audio_file *file)
+ 	return status;
+ }
+ 
++static void t_ExtAudioFileOpen(uint32_t *args, struct hres *r)
++{
++	if (!A(0) || !A(1)) { RET(-50); return; }	// paramErr
++	// FSRef is an opaque 80-byte record on both ABIs; only the output pointer needs packing.
++	ExtAudioFileRef ext = NULL;
++	OSStatus status = ExtAudioFileOpen(G2H(A(0)), &ext);
++	if (!status) W(A(1), 0) = hobj_wrap(ext);
++	RET(status);
++}
++
+ static void t_ExtAudioFileWrapAudioFileID(uint32_t *args, struct hres *r)
+ {
+ 	struct guest_audio_file *file = hobj_unwrap(A(0));
+@@ -910,6 +925,7 @@ static void t_ExtAudioFileRead(uint32_t *args, struct hres *r)
+ static struct hfn au[] = {
+ 	R("_AudioFileOpenWithCallbacks", t_AudioFileOpenWithCallbacks),
+ 	G("_AudioFileClose", w_AudioFileClose, "i:o"),
++	R("_ExtAudioFileOpen", t_ExtAudioFileOpen),
+ 	R("_ExtAudioFileWrapAudioFileID", t_ExtAudioFileWrapAudioFileID),
+ 	G("_ExtAudioFileDispose", ExtAudioFileDispose, "i:o"),
+ 	G("_ExtAudioFileGetProperty", w_ExtAudioFileGetProperty, "i:oupp"),
+diff --git a/src/carbon_windows.m b/src/carbon_windows.m
+index cf74cab..216e245 100644
+--- a/src/carbon_windows.m
++++ b/src/carbon_windows.m
+@@ -6,6 +6,31 @@
+ #include <dlfcn.h>
+ #include "thunks.h"
+ 
++// HIToolbox still exports these for x86_64 even though the SDK hides the declarations.
++extern OSStatus GetWindowBounds(WindowRef, WindowRegionCode, Rect *);
++extern EventTargetRef GetWindowEventTarget(WindowRef);
++extern OSStatus CopyWindowTitleAsCFString(WindowRef, CFStringRef *);
++extern OSStatus SetWindowTitleWithCFString(WindowRef, CFStringRef);
++extern Boolean IsWindowVisible(WindowRef);
++extern void ShowWindow(WindowRef);
++extern void HideWindow(WindowRef);
++extern void DisposeWindow(WindowRef);
++extern OSStatus GetControlByID(WindowRef, const ControlID *, ControlRef *);
++extern OSStatus SetControlID(ControlRef, const ControlID *);
++extern Rect *GetControlBounds(ControlRef, Rect *);
++extern OSErr SetControlData(ControlRef, ControlPartCode, ResType, Size, const void *);
++extern HIViewRef HIViewGetRoot(WindowRef);
++extern OSStatus HIViewFindByID(HIViewRef, HIViewID, HIViewRef *);
++extern EventTargetRef GetControlEventTarget(ControlRef);
++extern OSStatus HIViewSetVisible(HIViewRef, Boolean);
++extern OSStatus HIViewAddSubview(HIViewRef, HIViewRef);
++extern OSStatus HIViewGetBounds(HIViewRef, HIRect *);
++extern OSStatus HIViewSetFrame(HIViewRef, const HIRect *);
++extern OSStatus HIViewSetNeedsDisplay(HIViewRef, Boolean);
++extern OSStatus HIScrollViewCreate(OptionBits, HIViewRef *);
++extern OSStatus RunAppModalLoopForWindow(WindowRef);
++extern OSStatus QuitAppModalLoopForWindow(WindowRef);
++
+ @interface Mac32CarbonWindow : NSWindow
+ @property uint32_t carbonClass;
+ @property uint32_t carbonAttributes;
+@@ -45,6 +70,21 @@ static NSWindow *cocoa_window(void *handle)
+ 	return [object isKindOfClass:[NSWindow class]] ? object : nil;
+ }
+ 
++static char native_nib_window_key;
++
++static WindowRef native_nib_window(void *handle)
++{
++	return objc_getAssociatedObject((id)handle, &native_nib_window_key) ? handle : NULL;
++}
++
++static HIViewRef native_carbon_view(id handle)
++{
++	Class hi_object = objc_getClass("NSHIObject");
++	if (hi_object && [handle isKindOfClass:hi_object] &&
++	    HIObjectIsOfClass((HIObjectRef)handle, kHIViewClassID)) return (HIViewRef)handle;
++	return NULL;
++}
++
+ static NSWindow *active_nonfloating_window(void)
+ {
+ 	NSWindow *key = NSApp.keyWindow;
+@@ -72,11 +112,22 @@ static NSWindow *w_GetNextWindow(void *handle)
+ 
+ static void w_ShowWindow(void *handle)
+ {
++	WindowRef native = native_nib_window(handle);
++	if (native) {
++		ShowWindow(native);
++		LOG("Carbon: ShowWindow NIB visible = %u\n", (unsigned)IsWindowVisible(native));
++		return;
++	}
+ 	NSWindow *window = cocoa_window(handle);
+ 	[window orderFront:nil];
+ 	LOG("Carbon: ShowWindow Cocoa visible = %u\n", (unsigned)window.visible);
+ }
+-static void w_HideWindow(void *handle) { [cocoa_window(handle) orderOut:nil]; }
++static void w_HideWindow(void *handle)
++{
++	WindowRef native = native_nib_window(handle);
++	if (native) HideWindow(native);
++	else [cocoa_window(handle) orderOut:nil];
++}
+ 
+ static OSStatus w_GetWindowClass(void *handle, uint32_t *result)
+ {
+@@ -116,8 +167,10 @@ static OSStatus w_GetRootControl(void *handle, void **control)
+ 	return *control ? noErr : errNoRootControl;
+ }
+ 
+-static NSView *w_HIViewGetRoot(void *handle)
++static void *w_HIViewGetRoot(void *handle)
+ {
++	WindowRef native = native_nib_window(handle);
++	if (native) return HIViewGetRoot(native);
+ 	return cocoa_window(handle).contentView;
+ }
+ 
+@@ -211,11 +264,15 @@ static EventTargetRef carbon_target(id owner)
+ 
+ static EventTargetRef w_GetWindowEventTarget(void *handle)
+ {
++	WindowRef native = native_nib_window(handle);
++	if (native) return GetWindowEventTarget(native);
+ 	return carbon_target(cocoa_window(handle));
+ }
+ 
+ static EventTargetRef w_GetControlEventTarget(id control)
+ {
++	HIViewRef native = native_carbon_view(control);
++	if (native) return GetControlEventTarget(native);
+ 	return [control isKindOfClass:[NSView class]] ? carbon_target(control) : NULL;
+ }
+ 
+@@ -814,6 +871,8 @@ static OSStatus w_HIWindowGetBounds(void *handle, uint32_t region, uint32_t spac
+ static OSStatus w_GetWindowBounds(void *handle, uint32_t region, Rect *out_bounds)
+ {
+ 	if (!out_bounds) return paramErr;
++	WindowRef native = native_nib_window(handle);
++	if (native) return GetWindowBounds(native, region, out_bounds);
+ 	struct hi_rect32 bounds;
+ 	OSStatus status = w_HIWindowGetBounds(handle, region, kHICoordSpace72DPIGlobal, &bounds);
+ 	if (status == noErr) {
+@@ -883,6 +942,13 @@ static OSStatus w_RepositionWindow(id handle, id parent, uint32_t method)
+ static OSStatus w_RunAppModalLoopForWindow(id handle)
+ {
+ 	if (!NSThread.isMainThread) return paramErr;
++	WindowRef native = native_nib_window(handle);
++	if (native) {
++		LOG("Carbon: entering native app-modal loop\n");
++		OSStatus status = RunAppModalLoopForWindow(native);
++		LOG("Carbon: left native app-modal loop -> %d\n", status);
++		return status;
++	}
+ 	NSWindow *window = cocoa_window(handle);
+ 	if (!window) return paramErr;
+ 	if (!window.visible || NSApp.modalWindow == window) return windowWrongStateErr;
+@@ -897,6 +963,8 @@ static OSStatus w_RunAppModalLoopForWindow(id handle)
+ static OSStatus w_QuitAppModalLoopForWindow(id handle)
+ {
+ 	if (!NSThread.isMainThread) return paramErr;
++	WindowRef native = native_nib_window(handle);
++	if (native) return QuitAppModalLoopForWindow(native);
+ 	NSWindow *window = cocoa_window(handle);
+ 	if (!window) return paramErr;
+ 	if (NSApp.modalWindow != window) return windowWrongStateErr;
+@@ -906,12 +974,25 @@ static OSStatus w_QuitAppModalLoopForWindow(id handle)
+ 
+ static OSStatus w_SetWindowTitleWithCFString(void *handle, CFStringRef title)
+ {
++	WindowRef native = native_nib_window(handle);
++	if (native && title) return SetWindowTitleWithCFString(native, title);
+ 	NSWindow *window = cocoa_window(handle);
+ 	if (!window || !title) return paramErr;
+ 	window.title = (__bridge NSString *)title;
+ 	return noErr;
+ }
+ 
++static OSStatus w_CopyWindowTitleAsCFString(void *handle, CFStringRef *out)
++{
++	if (!out) return paramErr;
++	WindowRef native = native_nib_window(handle);
++	if (native) return CopyWindowTitleAsCFString(native, out);
++	NSWindow *window = cocoa_window(handle);
++	if (!window) return paramErr;
++	*out = CFStringCreateCopy(NULL, (__bridge CFStringRef)window.title);
++	return *out ? noErr : memFullErr;
++}
++
+ static OSStatus w_SetWindowDefaultButton(id handle, id control)
+ {
+ 	NSWindow *window = cocoa_window(handle);
+@@ -951,7 +1032,11 @@ static OSStatus w_SetWindowCancelButton(id handle, id control)
+ }
+ 
+ static void w_SelectWindow(void *handle) { [cocoa_window(handle) makeKeyAndOrderFront:nil]; }
+-static Boolean w_IsWindowVisible(void *handle) { return cocoa_window(handle).visible; }
++static Boolean w_IsWindowVisible(void *handle)
++{
++	WindowRef native = native_nib_window(handle);
++	return native ? IsWindowVisible(native) : cocoa_window(handle).visible;
++}
+ static Boolean w_IsWindowActive(void *handle) { return cocoa_window(handle).keyWindow; }
+ 
+ static void w_SendBehind(void *handle, void *behind)
+@@ -963,6 +1048,11 @@ static void w_SendBehind(void *handle, void *behind)
+ 
+ static void w_DisposeWindow(void *handle)
+ {
++	WindowRef native = native_nib_window(handle);
++	if (native) {
++		DisposeWindow(native);
++		return;
++	}
+ 	NSWindow *window = cocoa_window(handle);
+ 	BOOL carbon_window = [window isKindOfClass:[Mac32CarbonWindow class]];
+ 	if (carbon_window) {
+@@ -1455,9 +1545,17 @@ static NSView *find_cocoa_view(NSView *start, ControlID id_value)
+ 
+ static OSStatus w_HIViewFindByID(id handle, uint32_t signature, int32_t id_number, void **out_view)
+ {
+-	NSView *start = cocoa_view(handle);
+-	if (!start || !out_view) return paramErr;
++	if (!out_view) return paramErr;
+ 	ControlID id_value = {signature, id_number};
++	HIViewRef native = native_carbon_view(handle);
++	if (native) {
++		HIViewRef found = NULL;
++		OSStatus status = HIViewFindByID(native, id_value, &found);
++		if (status == noErr) *out_view = found;
++		return status;
++	}
++	NSView *start = cocoa_view(handle);
++	if (!start) return paramErr;
+ 	NSWindow *window = start.window;
+ 	NSView *found = nil;
+ 	if (start == window.contentView) {
+@@ -1471,16 +1569,38 @@ static OSStatus w_HIViewFindByID(id handle, uint32_t signature, int32_t id_numbe
+ 	return found ? noErr : errUnknownControl;
+ }
+ 
+-static OSStatus w_HIViewSetID(id handle, uint32_t signature, int32_t id_number)
++static OSStatus w_GetControlByID(void *handle, const ControlID *control_id, void **out)
+ {
++	_Static_assert(sizeof(ControlID) == 8, "Carbon ControlID has two 32-bit fields");
++	if (!control_id || !out) return paramErr;
++	WindowRef native = native_nib_window(handle);
++	if (native) {
++		ControlRef control = NULL;
++		OSStatus status = GetControlByID(native, control_id, &control);
++		if (status == noErr) *out = control;
++		return status;
++	}
++	return w_HIViewFindByID(w_HIViewGetRoot(handle), control_id->signature, control_id->id, out);
++}
++
++static OSStatus w_SetControlID(id handle, const ControlID *control_id)
++{
++	if (!control_id) return paramErr;
++	HIViewRef native = native_carbon_view(handle);
++	if (native) return SetControlID(native, control_id);
+ 	NSView *view = cocoa_view(handle);
+ 	if (!view) return paramErr;
+-	ControlID id_value = {signature, id_number};
+-	objc_setAssociatedObject(view, &view_id_key, [NSValue value:&id_value withObjCType:@encode(ControlID)],
++	objc_setAssociatedObject(view, &view_id_key, [NSValue value:control_id withObjCType:@encode(ControlID)],
+ 				 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+ 	return noErr;
+ }
+ 
++static OSStatus w_HIViewSetID(id handle, uint32_t signature, int32_t id_number)
++{
++	const ControlID control_id = {signature, id_number};
++	return w_SetControlID(handle, &control_id);
++}
++
+ static OSStatus w_SetControlCommandID(id handle, uint32_t command_id)
+ {
+ 	NSView *view = cocoa_view(handle);
+@@ -1510,6 +1630,8 @@ static OSStatus w_HIGrowBoxViewSetTransparent(id handle, Boolean transparent)
+ 
+ static OSStatus w_HIViewSetVisible(id handle, Boolean visible)
+ {
++	HIViewRef native = native_carbon_view(handle);
++	if (native) return HIViewSetVisible(native, visible);
+ 	NSView *view = cocoa_view(handle);
+ 	if (!view) return paramErr;
+ 	view.hidden = !visible;
+@@ -1573,13 +1695,181 @@ static OSErr w_GetIndexedSubControl(id handle, uint16_t index, id *out_control)
+ 
+ static OSStatus w_HIViewGetBounds(id handle, struct hi_rect32 *bounds)
+ {
++	if (!bounds) return paramErr;
++	HIViewRef native = native_carbon_view(handle);
++	if (native) {
++		HIRect rect;
++		OSStatus status = HIViewGetBounds(native, &rect);
++		if (!status)
++			*bounds = (struct hi_rect32){rect.origin.x, rect.origin.y, rect.size.width, rect.size.height};
++		return status;
++	}
+ 	NSView *view = cocoa_view(handle);
+-	if (!view || !bounds) return paramErr;
++	if (!view) return paramErr;
+ 	NSRect rect = view.bounds;
+ 	*bounds = (struct hi_rect32){NSMinX(rect), NSMinY(rect), NSWidth(rect), NSHeight(rect)};
+ 	return noErr;
+ }
+ 
++// Modern HIToolbox can host native HIViews, but the MLTE-backed HITextView
++// is gone. Keep read-only text in an attributed string tied to the view.
++@interface Mac32CarbonText : NSObject
++@property(nonatomic, retain) NSAttributedString *text;
++@property CGRect viewport;
++@property CGRect destination;
++@property BOOL hasViewport;
++@property BOOL hasDestination;
++@property BOOL didDraw;
++@end
++
++@implementation Mac32CarbonText
++- (void)dealloc
++{
++	[_text release];
++	[super dealloc];
++}
++@end
++
++static char carbon_text_key;
++static const NSStringDrawingOptions carbon_text_drawing = NSStringDrawingUsesLineFragmentOrigin |
++	NSStringDrawingUsesFontLeading;
++
++static Mac32CarbonText *carbon_text(id view)
++{
++	return objc_getAssociatedObject(view, &carbon_text_key);
++}
++
++static CGRect carbon_text_viewport(HIViewRef view, Mac32CarbonText *text)
++{
++	if (text.hasViewport) return text.viewport;
++	CGRect bounds = CGRectZero;
++	HIViewGetBounds(view, &bounds);
++	return bounds;
++}
++
++static CGRect carbon_text_rect(CGRect destination, Mac32CarbonText *text)
++{
++	destination.size.height = 0;
++	if (destination.size.width > 0 && text.text.length) {
++		CGSize limit = CGSizeMake(destination.size.width, CGFLOAT_MAX);
++		destination.size.height = ceil([text.text boundingRectWithSize:limit
++			options:carbon_text_drawing].size.height);
++	}
++	return destination;
++}
++
++static OSStatus draw_carbon_text(EventHandlerCallRef next, EventRef event, void *context)
++{
++	HIViewRef view = context;
++	Mac32CarbonText *text = carbon_text((id)view);
++	CGContextRef graphics = NULL;
++	OSStatus status = GetEventParameter(event, kEventParamCGContextRef, typeCGContextRef,
++		NULL, sizeof graphics, NULL, &graphics);
++	if (status || !graphics) return eventNotHandledErr;
++	@autoreleasepool {
++		CGRect viewport = carbon_text_viewport(view, text);
++		CGRect layout = carbon_text_rect(text.hasDestination ? text.destination : viewport, text);
++		if (CGRectIsEmpty(layout)) return noErr;
++		CGContextSaveGState(graphics);
++		CGContextClipToRect(graphics, viewport);
++		[NSGraphicsContext saveGraphicsState];
++		NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:graphics flipped:YES];
++		[text.text drawWithRect:layout options:carbon_text_drawing];
++		[NSGraphicsContext restoreGraphicsState];
++		CGContextRestoreGState(graphics);
++		if (!text.didDraw) {
++			LOG("Carbon: HITextView drew %lu characters of formatted text\n", (unsigned long)text.text.length);
++			text.didDraw = YES;
++		}
++	}
++	return noErr;
++}
++
++static OSStatus w_HIViewSetFrame(id handle, const struct hi_rect32 *frame);
++
++static OSStatus w_HITextViewCreate(const struct hi_rect32 *bounds, uint32_t options,
++	uint32_t frame_options, void **out)
++{
++	if (!out) return paramErr;
++	if (options || frame_options != (kTXNReadOnlyMask | kTXNNoSelectionMask)) return unimpErr;
++	HIObjectRef object = NULL;
++	OSStatus status = HIObjectCreate(kHIViewClassID, NULL, &object);
++	if (status) return status;
++	Mac32CarbonText *text = [[Mac32CarbonText alloc] init];
++	objc_setAssociatedObject((id)object, &carbon_text_key, text, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++	[text release];
++	const EventTypeSpec draw = {kEventClassControl, kEventControlDraw};
++	HIViewRef view = (HIViewRef)object;
++	status = InstallEventHandler(GetControlEventTarget(view), draw_carbon_text, 1, &draw, view, NULL);
++	if (!status && bounds) status = w_HIViewSetFrame((id)view, bounds);
++	if (!status) status = HIViewSetVisible(view, false);
++	if (status) CFRelease(object);
++	else *out = view;
++	return status;
++}
++
++static id w_HITextViewGetTXNObject(id view)
++{
++	// The borrowed TXN handle lives exactly as long as its owning HIView.
++	return carbon_text(view) ? view : nil;
++}
++
++static OSStatus w_TXNSetDataFromCFURLRef(id view, CFURLRef url, uint32_t start, uint32_t end)
++{
++	Mac32CarbonText *text = carbon_text(view);
++	if (!text || !url || ![(__bridge NSURL *)url isFileURL]) return paramErr;
++	if (start != kTXNStartOffset || end != kTXNEndOffset) return unimpErr;
++	NSString *extension = [(__bridge NSURL *)url pathExtension].lowercaseString;
++	NSString *format;
++	if ([extension isEqualToString:@"rtf"]) format = NSRTFTextDocumentType;
++	else if ([extension isEqualToString:@"txt"]) format = NSPlainTextDocumentType;
++	else return unimpErr;
++	NSAttributedString *document = [[NSAttributedString alloc] initWithURL:(__bridge NSURL *)url
++		options:@{NSDocumentTypeDocumentAttribute:format} documentAttributes:NULL error:NULL];
++	if (!document) return ioErr;
++	text.text = document;
++	text.didDraw = NO;
++	LOG("Carbon: TXN loaded %s (%lu characters)\n",
++		[(__bridge NSURL *)url lastPathComponent].UTF8String, (unsigned long)document.length);
++	[document release];
++	return HIViewSetNeedsDisplay((HIViewRef)view, true);
++}
++
++static OSStatus w_TXNGetHIRect(id view, uint32_t key, struct hi_rect32 *out)
++{
++	Mac32CarbonText *text = carbon_text(view);
++	if (!text || !out) return paramErr;
++	CGRect viewport = carbon_text_viewport((HIViewRef)view, text);
++	CGRect destination = text.hasDestination ? text.destination : viewport;
++	CGRect rect;
++	switch (key) {
++	case kTXNViewRectKey: rect = viewport; break;
++	case kTXNDestinationRectKey: rect = destination; break;
++	case kTXNTextRectKey: rect = carbon_text_rect(destination, text); break;
++	case kTXNVerticalScrollBarRectKey:
++	case kTXNHorizontalScrollBarRectKey: rect = CGRectZero; break;
++	default: return paramErr;
++	}
++	*out = (struct hi_rect32){rect.origin.x, rect.origin.y, rect.size.width, rect.size.height};
++	return noErr;
++}
++
++static void w_TXNSetHIRectBounds(id view, const struct hi_rect32 *viewport,
++	const struct hi_rect32 *destination, Boolean redraw)
++{
++	Mac32CarbonText *text = carbon_text(view);
++	if (!text) return;
++	if (viewport) {
++		text.viewport = CGRectMake(viewport->x, viewport->y, viewport->width, viewport->height);
++		text.hasViewport = YES;
++	}
++	if (destination) {
++		text.destination = CGRectMake(destination->x, destination->y, destination->width, destination->height);
++		text.hasDestination = YES;
++	}
++	if (redraw) HIViewSetNeedsDisplay((HIViewRef)view, true);
++}
++
+ static OSStatus w_DisableScreenUpdates(void) { NSDisableScreenUpdates(); return noErr; }
+ static OSStatus w_EnableScreenUpdates(void) { NSEnableScreenUpdates(); return noErr; }
+ 
+@@ -1601,6 +1891,11 @@ static NSView *w_HICocoaViewGetView(id handle)
+ 
+ static OSStatus w_HIViewAddSubview(id parent_handle, id child_handle)
+ {
++	HIViewRef native_parent = native_carbon_view(parent_handle);
++	if (native_parent) {
++		HIViewRef native_child = native_carbon_view(child_handle);
++		return native_child ? HIViewAddSubview(native_parent, native_child) : paramErr;
++	}
+ 	NSView *parent = cocoa_view(parent_handle);
+ 	NSView *child = cocoa_view(child_handle);
+ 	if (!parent || !child || [parent isDescendantOf:child]) return paramErr;
+@@ -1883,6 +2178,15 @@ static OSStatus w_CreateSliderControl(id handle, const Rect *bounds, int32_t val
+ 
+ static OSErr w_SetControlData(id handle, int16_t part, uint32_t tag, int32_t size, const void *data)
+ {
++	HIViewRef native = native_carbon_view(handle);
++	if (native) {
++		if (part != kControlEntireControl || tag != kControlStaticTextCFStringTag) return unimpErr;
++		if (size != sizeof(g32) || !data) return paramErr;
++		g32 value;
++		memcpy(&value, data, sizeof value);
++		CFStringRef text = hobj_unwrap(value);
++		return SetControlData(native, part, tag, sizeof text, &text);
++	}
+ 	if (!cocoa_view(handle)) return controlHandleInvalidErr;
+ 	if (part == kControlEntireControl && tag == kControlEditTextSingleLineTag &&
+ 	    [handle isKindOfClass:[Mac32CarbonEditText class]]) {
+@@ -2320,8 +2624,11 @@ static OSStatus w_HIViewGetFrame(id handle, struct hi_rect32 *out_frame)
+ 
+ static Rect *w_GetControlBounds(id handle, Rect *out_bounds)
+ {
++	if (!out_bounds) return NULL;
++	HIViewRef native = native_carbon_view(handle);
++	if (native) return GetControlBounds(native, out_bounds);
+ 	struct hi_rect32 frame;
+-	if (!out_bounds || w_HIViewGetFrame(handle, &frame) != noErr) return NULL;
++	if (w_HIViewGetFrame(handle, &frame) != noErr) return NULL;
+ 	CGFloat top = floor(frame.y), left = floor(frame.x);
+ 	CGFloat bottom = ceil((CGFloat)frame.y + frame.height);
+ 	CGFloat right = ceil((CGFloat)frame.x + frame.width);
+@@ -2336,8 +2643,14 @@ static Rect *w_GetControlBounds(id handle, Rect *out_bounds)
+ 
+ static OSStatus w_HIViewSetFrame(id handle, const struct hi_rect32 *frame)
+ {
++	if (!frame || frame->width < 0 || frame->height < 0) return paramErr;
++	HIViewRef native = native_carbon_view(handle);
++	if (native) {
++		const HIRect rect = CGRectMake(frame->x, frame->y, frame->width, frame->height);
++		return HIViewSetFrame(native, &rect);
++	}
+ 	NSView *view = cocoa_view(handle);
+-	if (!view || !frame || frame->width < 0 || frame->height < 0) return paramErr;
++	if (!view) return paramErr;
+ 	view.frame = NSMakeRect(frame->x, view_frame_y(view, frame->y, frame->height),
+ 			       frame->width, frame->height);
+ 	return noErr;
+@@ -2356,6 +2669,8 @@ static void w_SetControlBounds(id handle, const Rect *bounds)
+ 
+ static OSStatus w_HIViewSetNeedsDisplay(id handle, Boolean display)
+ {
++	HIViewRef native = native_carbon_view(handle);
++	if (native) return HIViewSetNeedsDisplay(native, display);
+ 	NSView *view = cocoa_view(handle);
+ 	if (!view) return paramErr;
+ 	view.needsDisplay = display;
+@@ -2597,7 +2912,64 @@ static void t_NewCWindow(uint32_t *, struct hres *);
+ static NSView *w_GetWindowPort(void *);
+ static NSWindow *w_GetWindowFromPort(void *);
+ 
++// HIToolbox still exports these NIB routines on x86_64, but the SDK
++// declarations are hidden by the !__LP64__ block in IBCarbonRuntime.h.
++extern OSStatus CreateNibReferenceWithCFBundle(CFBundleRef, CFStringRef, IBNibRef *);
++extern OSStatus CreateWindowFromNib(IBNibRef, CFStringRef, WindowRef *);
++extern void DisposeNibReference(IBNibRef);
++extern OSStatus SetMenuBarFromNib(IBNibRef, CFStringRef);
++extern void *guest_main_cfbundle(void);
++
++static OSStatus w_CreateNibReferenceWithCFBundle(CFBundleRef bundle, CFStringRef name, IBNibRef *out)
++{
++	if (!bundle || !name || !out) return paramErr;
++	OSStatus status = CreateNibReferenceWithCFBundle(bundle, name, out);
++	LOG("Carbon: CreateNibReferenceWithCFBundle(%s) -> %d\n", [(NSString *)name UTF8String], status);
++	return status;
++}
++
++static OSStatus w_CreateNibReference(CFStringRef name, IBNibRef *out)
++{
++	return w_CreateNibReferenceWithCFBundle(guest_main_cfbundle(), name, out);
++}
++
++static void w_DisposeNibReference(IBNibRef ref)
++{
++	if (ref) DisposeNibReference(ref);
++}
++
++static OSStatus w_CreateWindowFromNib(IBNibRef ref, CFStringRef name, WindowRef *out)
++{
++	if (!ref || !name || !out) return paramErr;
++	__block OSStatus status;
++	void (^create)(void) = ^{
++		WindowRef window = NULL;
++		status = CreateWindowFromNib(ref, name, &window);
++		if (status == noErr && window) {
++			objc_setAssociatedObject((id)window, &native_nib_window_key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++			*out = window;
++		}
++	};
++	if (NSThread.isMainThread) create();
++	else dispatch_sync(dispatch_get_main_queue(), create);
++	LOG("Carbon: CreateWindowFromNib(%s) -> %d\n", [(NSString *)name UTF8String], status);
++	return status;
++}
++
++static OSStatus w_SetMenuBarFromNib(IBNibRef ref, CFStringRef name)
++{
++	if (!ref || !name) return paramErr;
++	OSStatus status = SetMenuBarFromNib(ref, name);
++	LOG("Carbon: SetMenuBarFromNib(%s) -> %d\n", [(NSString *)name UTF8String], status);
++	return status;
++}
++
+ static struct hfn carbon_windows_fns[] = {
++	G("_CreateNibReferenceWithCFBundle", w_CreateNibReferenceWithCFBundle, "i:ooO"),
++	G("_CreateNibReference", w_CreateNibReference, "i:oO"),
++	G("_DisposeNibReference", w_DisposeNibReference, "v:o"),
++	G("_CreateWindowFromNib", w_CreateWindowFromNib, "i:ooO"),
++	G("_SetMenuBarFromNib", w_SetMenuBarFromNib, "i:oo"),
+ 	G("_HIWindowCreate", w_HIWindowCreate, "i:uppupO"),
+ 	R("_CreateNewWindow", t_CreateNewWindow),
+ 	G("_GetWindowBounds", w_GetWindowBounds, "i:oup"),
+@@ -2608,6 +2980,7 @@ static struct hfn carbon_windows_fns[] = {
+ 	G("_RunAppModalLoopForWindow", w_RunAppModalLoopForWindow, "i:o"),
+ 	G("_QuitAppModalLoopForWindow", w_QuitAppModalLoopForWindow, "i:o"),
+ 	G("_SetWindowTitleWithCFString", w_SetWindowTitleWithCFString, "i:oo"),
++	G("_CopyWindowTitleAsCFString", w_CopyWindowTitleAsCFString, "i:oO"),
+ 	G("_SetWindowDefaultButton", w_SetWindowDefaultButton, "i:oo"),
+ 	G("_SetWindowCancelButton", w_SetWindowCancelButton, "i:oo"),
+ 	G("_SelectWindow", w_SelectWindow, "v:o"),
+@@ -2636,6 +3009,8 @@ static struct hfn carbon_windows_fns[] = {
+ 	D("_kHIViewWindowCollapseBoxID", sizeof(ControlID), init_collapse_id),
+ 	D("_kHIViewWindowZoomBoxID", sizeof(ControlID), init_zoom_id),
+ 	G("_HIViewFindByID", w_HIViewFindByID, "i:ouiO"),
++	G("_GetControlByID", w_GetControlByID, "i:opO"),
++	G("_SetControlID", w_SetControlID, "i:op"),
+ 	G("_HIViewSetID", w_HIViewSetID, "i:oui"),
+ 	G("_HIGrowBoxViewSetTransparent", w_HIGrowBoxViewSetTransparent, "i:oB"),
+ 	G("_HIViewSetVisible", w_HIViewSetVisible, "i:oB"),
+@@ -2646,6 +3021,12 @@ static struct hfn carbon_windows_fns[] = {
+ 	G("_HIViewGetFirstSubview", w_HIViewGetFirstSubview, "o:o"),
+ 	G("_GetIndexedSubControl", w_GetIndexedSubControl, "i:oiO"),
+ 	G("_HIViewGetBounds", w_HIViewGetBounds, "i:op"),
++	G("_HIScrollViewCreate", HIScrollViewCreate, "i:uO"),
++	G("_HITextViewCreate", w_HITextViewCreate, "i:puuO"),
++	G("_HITextViewGetTXNObject", w_HITextViewGetTXNObject, "o:o"),
++	G("_TXNSetDataFromCFURLRef", w_TXNSetDataFromCFURLRef, "i:oouu"),
++	G("_TXNGetHIRect", w_TXNGetHIRect, "i:oup"),
++	G("_TXNSetHIRectBounds", w_TXNSetHIRectBounds, "v:oppB"),
+ 	G("_SetWindowResizeLimits", w_SetWindowResizeLimits, "i:opp"),
+ 	G("_GetWindowResizeLimits", w_GetWindowResizeLimits, "i:opp"),
+ 	G("_HIWindowGetGreatestAreaDisplay", w_HIWindowGetGreatestAreaDisplay, "i:ouupp"),
+@@ -2671,6 +3052,7 @@ static struct hfn carbon_windows_fns[] = {
+ 	G("_GetRootControl", w_GetRootControl, "i:oO"),
+ 	G("_GetKeyboardFocus", w_GetKeyboardFocus, "i:oO"),
+ 	G("_SetKeyboardFocus", w_SetKeyboardFocus, "i:ooi"),
++	G("_GetKeys", GetKeys, "v:p"),
+ 	G("_CreateRootControl", w_GetRootControl, "i:oO"),
+ 	G("_GetControlKind", w_GetControlKind, "i:op"),
+ 	G("_HIObjectCopyClassID", w_HIObjectCopyClassID, "o:o"),
+diff --git a/src/legacy.m b/src/legacy.m
+index c263c36..e0293dc 100644
+--- a/src/legacy.m
++++ b/src/legacy.m
+@@ -24,6 +24,7 @@
+ #include <stddef.h>
+ #include <sys/uio.h>
+ #include <sys/time.h>
++#include <time.h>
+ #include <sys/utsname.h>
+ #include <sys/resource.h>
+ #include <sys/mman.h>
+@@ -1524,8 +1525,38 @@ static int w_ActivateTSMDocument(void *document) { return ActivateTSMDocument(do
+ static int w_DeleteTSMDocument(void *document) { return DeleteTSMDocument(document); }
+ static int w_FixTSMDocument(void *document) { return FixTSMDocument(document); }
+ static int w_UseInputWindow(void *document, int use_window) { return UseInputWindow(document, use_window != 0); }
++static void w_GetDateTime(uint32_t *seconds)
++{
++	if (!seconds) return;
++	const int64_t mac_epoch_delta = 2082844800LL;
++	time_t now = time(NULL);
++	struct tm local;
++	long offset = localtime_r(&now, &local) ? local.tm_gmtoff : 0;
++	// The classic local clock stores unsigned seconds since 1904 and wraps at 32 bits.
++	*seconds = (uint32_t)(now + mac_epoch_delta + offset);
++}
++
+ static uint32_t w_MPProcessors(void) { return (uint32_t)[[NSProcessInfo processInfo] activeProcessorCount]; }
+ 
++static OSStatus w_MPAllocateTaskStorageIndex(uint32_t *guest_index)
++{
++	if (!guest_index) return paramErr;
++	TaskStorageIndex host_index;
++	OSStatus status = MPAllocateTaskStorageIndex(&host_index);
++	if (status != noErr) return status;
++	if (host_index > UINT32_MAX) {
++		MPDeallocateTaskStorageIndex(host_index);
++		return memFullErr;
++	}
++	*guest_index = (uint32_t)host_index;
++	return noErr;
++}
++
++static g32 w_MPGetTaskStorageValue(uint32_t index)
++{
++	return H2G(MPGetTaskStorageValue(index));
++}
++
+ static g32 w_MPAllocateAligned(uint32_t size, uint8_t alignment, uint32_t options)
+ {
+ 	if (size > kMPMaxAllocSize) return 0;
+@@ -1545,7 +1576,18 @@ static int w_CallNextEventHandler(EventHandlerCallRef c, EventRef e) { return Ca
+ static int event_parameter_is_object(EventParamType type)
+ {
+ 	return type == typeHIObjectRef || type == typeWindowRef || type == typeControlRef ||
+-	       type == typeMenuRef || type == typeEventRef;
++	       type == typeMenuRef || type == typeEventRef || type == typeCGContextRef ||
++	       type == 'cfur'; // CFURLRef in legacy HIObject initialization events
++}
++
++static unsigned event_geometry_components(EventParamType type)
++{
++	switch (type) {
++	case typeHIPoint:
++	case typeHISize: return 2;
++	case typeHIRect: return 4;
++	default: return 0;
++	}
+ }
+ 
+ struct __attribute__((packed, aligned(2))) hi_command32 {
+@@ -1579,6 +1621,7 @@ static void t_GetEventParameter(uint32_t *args, struct hres *r)
+ 	if (wanted == typeWildCard &&
+ 	    GetEventParameter(event, A(1), wanted, &t, 0, NULL, NULL) == noErr)
+ 		wanted = t;
++	unsigned components = event_geometry_components(wanted);
+ 	OSStatus rc;
+ 	if (wanted == typeHICommand) {
+ 		HICommandExtended command = {0};
+@@ -1600,6 +1643,19 @@ static void t_GetEventParameter(uint32_t *args, struct hres *r)
+ 			if (A(6)) U32(A(6)) = event_parameter_is_object(wanted) ? hobj_wrap(pointer) : H2G(pointer);
+ 			n = sizeof(g32);
+ 		}
++	} else if (components) {
++		CGFloat host[4];
++		const size_t size = components * sizeof(float);
++		if (A(6) && A(4) < size) { RET(paramErr); return; }
++		rc = GetEventParameter(event, A(1), wanted, &t, components * sizeof(CGFloat), &n, host);
++		if (!rc) {
++			n = size;
++			if (A(6)) {
++				float guest[4];
++				for (unsigned i = 0; i < components; i++) guest[i] = (float)host[i];
++				memcpy(G2H(A(6)), guest, size);
++			}
++		}
+ 	} else {
+ 		rc = GetEventParameter(event, A(1), A(2), A(3) ? &t : NULL, A(4), A(5) ? &n : NULL,
+ 			G2H(A(6)));
+@@ -1651,14 +1707,43 @@ struct __attribute__((packed, aligned(2))) fs_make_ref32 {
+ _Static_assert(offsetof(struct fs_make_ref32, directory) == 48, "i386 FSRefParam layout");
+ _Static_assert(offsetof(struct fs_make_ref32, output) == 60, "i386 FSRefParam output");
+ 
++// The File Manager's default directory is independent of POSIX chdir.
++static pthread_mutex_t default_directory_lock = PTHREAD_MUTEX_INITIALIZER;
++static FSRef default_directory;
++static bool has_default_directory;
++
++static OSStatus fsspec_base_ref(FSVolumeRefNum volume, UInt32 directory, FSRef *base)
++{
++	if (!volume) {
++		pthread_mutex_lock(&default_directory_lock);
++		bool have_default = has_default_directory;
++		if (have_default) *base = default_directory;
++		pthread_mutex_unlock(&default_directory_lock);
++
++		if (!have_default) {
++			char cwd[PATH_MAX];
++			if (!getcwd(cwd, sizeof cwd)) return dirNFErr;
++			OSStatus status = FSPathMakeRef((const UInt8 *)cwd, base, NULL);
++			if (status) return status;
++		}
++		if (!directory) return noErr;
++		FSCatalogInfo catalog;
++		OSStatus status = FSGetCatalogInfo(base, kFSCatInfoVolume, &catalog, NULL, NULL, NULL);
++		if (status) return status;
++		volume = catalog.volume;
++	}
++	if (!directory) return FSGetVolumeInfo(volume, 0, NULL, 0, NULL, NULL, base);
++	FSRefParam host = {.ioVRefNum = volume, .ioDirID = directory, .newRef = base};
++	return PBFSResolveNodeIDSync(&host);
++}
++
+ static OSStatus make_ref_from_pascal_name(FSVolumeRefNum volume, UInt32 directory,
+ 	const unsigned char *path, FSRef *target)
+ {
+ 	if (!target) return paramErr;
+ 
+ 	FSRef parent;
+-	FSRefParam host = {.ioVRefNum = volume, .ioDirID = directory, .newRef = &parent};
+-	OSStatus status = PBFSResolveNodeIDSync(&host);
++	OSStatus status = fsspec_base_ref(volume, directory, &parent);
+ 	if (status == noErr && (!path || !path[0])) *target = parent;
+ 	else if (status == noErr) {
+ 		CFStringRef name = CFStringCreateWithPascalString(NULL, path, kCFStringEncodingMacRoman);
+@@ -1694,15 +1779,6 @@ static OSStatus w_FSpMakeFSRef(const unsigned char *spec, FSRef *target)
+ 	return make_ref_from_pascal_name(volume, directory, spec + 6, target);
+ }
+ 
+-static OSStatus fsspec_base_ref(FSVolumeRefNum volume, UInt32 directory, FSRef *base)
+-{
+-	if (directory) return make_ref_from_pascal_name(volume, directory, NULL, base);
+-	if (volume) return FSGetVolumeInfo(volume, 0, NULL, 0, NULL, NULL, base);
+-	char cwd[PATH_MAX];
+-	if (!getcwd(cwd, sizeof cwd)) return dirNFErr;
+-	return FSPathMakeRef((const UInt8 *)cwd, base, NULL);
+-}
+-
+ static OSStatus ref_from_file_url(CFURLRef url, FSRef *ref)
+ {
+ 	UInt8 path[PATH_MAX];
+@@ -1737,15 +1813,14 @@ static OSStatus fsspec_from_file_url(CFURLRef url, unsigned char *spec)
+ 	return fnfErr;
+ }
+ 
+-static OSStatus make_fsspec(FSVolumeRefNum volume, UInt32 directory, const unsigned char *path,
+-	unsigned char *spec)
++static OSStatus fsspec_path_url(FSVolumeRefNum volume, UInt32 directory, const unsigned char *path,
++	CFURLRef *out)
+ {
+ 	BOOL posix = path[0] && path[1] == '/';
+ 	BOOL absolute = posix || (path[0] && path[1] != ':' && memchr(path + 1, ':', path[0]));
+ 	FSRef base_ref;
+ 	OSStatus status = absolute ? noErr : fsspec_base_ref(volume, directory, &base_ref);
+ 	if (status) return status;
+-	if (!path[0]) return encode_process_spec(&base_ref, spec);
+ 
+ 	CFStringRef name = CFStringCreateWithPascalString(NULL, path, kCFStringEncodingMacRoman);
+ 	if (!name) return memFullErr;
+@@ -1756,16 +1831,225 @@ static OSStatus make_fsspec(FSVolumeRefNum volume, UInt32 directory, const unsig
+ 	}
+ 	// CFURL treats a bare HFS name as absolute unless it starts with a colon.
+ 	NSString *input = !absolute && path[1] != ':' ? [@":" stringByAppendingString:(NSString *)name] : (NSString *)name;
+-	CFURLRef url = CFURLCreateWithFileSystemPathRelativeToBase(NULL, (CFStringRef)input,
++	*out = CFURLCreateWithFileSystemPathRelativeToBase(NULL, (CFStringRef)input,
+ 		posix ? kCFURLPOSIXPathStyle : kCFURLHFSPathStyle, path[path[0]] == ':', base);
+ 	if (base) CFRelease(base);
+ 	CFRelease(name);
+-	if (!url) return bdNamErr;
++	return *out ? noErr : bdNamErr;
++}
++
++static OSStatus make_fsspec(FSVolumeRefNum volume, UInt32 directory, const unsigned char *path,
++	unsigned char *spec)
++{
++	if (!path[0]) {
++		FSRef base;
++		OSStatus status = fsspec_base_ref(volume, directory, &base);
++		return status ? status : encode_process_spec(&base, spec);
++	}
++	CFURLRef url;
++	OSStatus status = fsspec_path_url(volume, directory, path, &url);
++	if (status) return status;
+ 	status = fsspec_from_file_url(url, spec);
+ 	CFRelease(url);
+ 	return status;
+ }
+ 
++static OSStatus named_volume(const unsigned char *path, FSVolumeRefNum *volume)
++{
++	UInt8 length = path[0];
++	if (path[length] == ':') length--;
++	CFStringRef name = CFStringCreateWithBytes(NULL, path + 1, length, kCFStringEncodingMacRoman, false);
++	if (!name) return memFullErr;
++	OSStatus status;
++	for (ItemCount index = 1; ; index++) {
++		HFSUniStr255 mounted_name;
++		status = FSGetVolumeInfo(0, index, volume, 0, NULL, &mounted_name, NULL);
++		if (status) break;
++		CFStringRef mounted = CFStringCreateWithCharacters(NULL, mounted_name.unicode, mounted_name.length);
++		if (!mounted) { status = memFullErr; break; }
++		bool match = CFStringCompare(name, mounted, kCFCompareCaseInsensitive | kCFCompareNonliteral) == kCFCompareEqualTo;
++		CFRelease(mounted);
++		if (match) break;
++	}
++	CFRelease(name);
++	return status;
++}
++
++static OSStatus default_target_ref(const unsigned char *name, FSVolumeRefNum volume, SInt32 directory, FSRef *ref)
++{
++	if (!name || !name[0]) return fsspec_base_ref(volume, (UInt32)directory, ref);
++	if (name[0] > 63) return bdNamErr;
++	const unsigned char *colon = memchr(name + 1, ':', name[0]);
++	if (!colon || (colon == name + name[0] && colon > name + 1)) {
++		FSVolumeRefNum named;
++		OSStatus status = named_volume(name, &named);
++		if (!status) return fsspec_base_ref(named, (UInt32)directory, ref);
++		if (colon || status != nsvErr) return status;
++	}
++	CFURLRef url;
++	OSStatus status = fsspec_path_url(volume, (UInt32)directory, name, &url);
++	if (!status) {
++		status = ref_from_file_url(url, ref);
++		CFRelease(url);
++	}
++	return status;
++}
++
++static int w_HSetVol(const unsigned char *name, int16_t volume, int32_t directory)
++{
++	FSRef ref;
++	OSStatus status = default_target_ref(name, volume, directory, &ref);
++	if (!status) {
++		FSCatalogInfo catalog;
++		status = FSGetCatalogInfo(&ref, kFSCatInfoNodeFlags, &catalog, NULL, NULL, NULL);
++		if (!status && !(catalog.nodeFlags & kFSNodeIsDirectoryMask)) status = fnfErr;
++	}
++	if (!status) {
++		pthread_mutex_lock(&default_directory_lock);
++		default_directory = ref;
++		has_default_directory = true;
++		pthread_mutex_unlock(&default_directory_lock);
++	}
++	LOG("Carbon: HSetVol(volume %d, directory %d) -> %d\n", volume, directory, status);
++	return (OSErr)status;
++}
++
++static int w_HGetVol(unsigned char *name, int16_t *volume, int32_t *directory)
++{
++	FSRef ref;
++	OSStatus status = fsspec_base_ref(0, 0, &ref);
++	if (status) return (OSErr)status;
++	FSCatalogInfo catalog;
++	status = FSGetCatalogInfo(&ref, kFSCatInfoVolume | kFSCatInfoNodeID, &catalog, NULL, NULL, NULL);
++	if (status) return (OSErr)status;
++	if (name) {
++		HFSUniStr255 volume_name;
++		status = FSGetVolumeInfo(catalog.volume, 0, NULL, 0, NULL, &volume_name, NULL);
++		if (status) return (OSErr)status;
++		CFStringRef string = CFStringCreateWithCharacters(NULL, volume_name.unicode, volume_name.length);
++		if (!string) return memFullErr;
++		Boolean ok = CFStringGetPascalString(string, name, 256, kCFStringEncodingMacRoman);
++		CFRelease(string);
++		if (!ok) return bdNamErr;
++	}
++	if (volume) *volume = catalog.volume;
++	if (directory) *directory = (SInt32)catalog.nodeID;
++	return noErr;
++}
++
++struct __attribute__((packed, aligned(2))) hvolume_param32 {
++	uint8_t queue_header[16];
++	int16_t result;
++	g32 name;
++	int16_t volume;
++	uint32_t reserved;
++	int16_t index;
++	uint32_t created, modified;
++	uint16_t attributes, valence, bitmap, allocation_hint, total_blocks;
++	uint32_t block_size, clump_size;
++	uint16_t allocation_start;
++	uint32_t next_catalog_id;
++	uint16_t free_blocks, signature;
++	int16_t drive, driver, filesystem;
++	uint32_t backup;
++	int16_t sequence;
++	uint32_t writes, file_count, directory_count;
++	uint8_t finder_info[32];
++};
++
++_Static_assert(sizeof(struct hvolume_param32) == 122, "i386 HVolumeParam");
++_Static_assert(offsetof(struct hvolume_param32, index) == 28, "i386 ioVolIndex");
++_Static_assert(offsetof(struct hvolume_param32, block_size) == 48, "i386 ioVAlBlkSiz");
++_Static_assert(offsetof(struct hvolume_param32, free_blocks) == 62, "i386 ioVFrBlk");
++
++static uint32_t legacy_volume_date(UTCDateTime date)
++{
++	return date.highSeconds ? UINT32_MAX : date.lowSeconds;
++}
++
++static OSStatus w_PBHGetVInfoSync(struct hvolume_param32 *io)
++{
++	if (!io) return paramErr;
++	unsigned char *name = io->name ? G2H(io->name) : NULL;
++	FSVolumeRefNum volume = io->volume, actual;
++	FSRef default_ref;
++	uint32_t valence = 0;
++	OSStatus status = noErr;
++	bool use_default = !io->index && !volume;
++	if (io->index < 0) {
++		if (name && name[0])
++			status = named_volume(name, &volume);
++		else
++			use_default = !volume;
++	}
++	if (use_default) {
++		status = fsspec_base_ref(0, 0, &default_ref);
++		FSCatalogInfo catalog;
++		if (!status)
++			status = FSGetCatalogInfo(&default_ref, kFSCatInfoVolume | kFSCatInfoValence,
++				&catalog, NULL, NULL, NULL);
++		if (!status) {
++			volume = catalog.volume;
++			valence = catalog.valence;
++		}
++	}
++
++	FSVolumeInfo info = {0};
++	HFSUniStr255 volume_name;
++	if (!status)
++		status = FSGetVolumeInfo(volume, io->index > 0 ? (ItemCount)io->index : 0, &actual,
++			kFSVolInfoGettableInfo, &info, name ? &volume_name : NULL, NULL);
++	if (!status && name) {
++		CFStringRef string = CFStringCreateWithCharacters(NULL, volume_name.unicode, volume_name.length);
++		if (string) {
++			CFIndex written = 0;
++			CFStringGetBytes(string, CFRangeMake(0, CFStringGetLength(string)),
++				kCFStringEncodingMacRoman, '?', false, name + 1, 31, &written);
++			name[0] = (unsigned char)written;
++			CFRelease(string);
++		} else {
++			status = memFullErr;
++		}
++	}
++	io->result = (OSErr)status;
++	if (status) return io->result;
++
++	// Keep both legacy block counts and the byte products representable.
++	// Old callers commonly multiply these fields in a signed 32-bit long.
++	uint64_t total = MIN(info.totalBytes, (uint64_t)INT32_MAX);
++	uint64_t free_bytes = MIN(info.freeBytes, total);
++	uint32_t block = info.blockSize && info.blockSize <= INT32_MAX ? info.blockSize : 512;
++	while (total / block > UINT16_MAX) block *= 2;
++
++	io->volume = actual;
++	io->created = legacy_volume_date(info.createDate);
++	io->modified = legacy_volume_date(info.modifyDate);
++	io->attributes = info.flags;
++	io->valence = MIN(valence, (uint32_t)UINT16_MAX); // FSVolumeInfo has no root-directory count.
++	io->bitmap = 0;
++	io->allocation_hint = block == info.blockSize && info.nextAllocation <= UINT16_MAX ?
++		(uint16_t)info.nextAllocation : 0;
++	io->total_blocks = (uint16_t)(total / block);
++	io->block_size = block;
++	io->clump_size = info.dataClumpSize;
++	io->allocation_start = 0;
++	io->next_catalog_id = info.nextCatalogID;
++	io->free_blocks = (uint16_t)(free_bytes / block);
++	io->signature = info.signature;
++	io->drive = (int16_t)info.driveNumber;
++	io->driver = info.driverRefNum;
++	io->filesystem = (int16_t)info.filesystemID;
++	io->backup = legacy_volume_date(info.backupDate);
++	io->sequence = 0;
++	io->writes = 0;
++	io->file_count = info.fileCount;
++	io->directory_count = info.folderCount;
++	memcpy(io->finder_info, info.finderInfo, sizeof io->finder_info);
++	LOG("Carbon: PBHGetVInfoSync(volume %d, index %d) -> 0, %u blocks of %u bytes free\n",
++		actual, io->index, (unsigned)io->free_blocks, block);
++	return noErr;
++}
++
+ static OSStatus w_FSMakeFSSpec(int16_t volume, uint32_t directory, const unsigned char *path,
+ 	unsigned char *out)
+ {
+@@ -2187,6 +2471,15 @@ static int w_SetEventParameter(EventRef e, uint32_t name, uint32_t type, uint32_
+ 		void *pointer = event_parameter_is_object(type) ? hobj_unwrap(address) : G2H(address);
+ 		return SetEventParameter(e, name, type, sizeof pointer, &pointer);
+ 	}
++	unsigned components = event_geometry_components(type);
++	if (components) {
++		float guest[4];
++		CGFloat host[4];
++		if (size != components * sizeof(float) || !data) return paramErr;
++		memcpy(guest, data, size);
++		for (unsigned i = 0; i < components; i++) host[i] = guest[i];
++		return SetEventParameter(e, name, type, components * sizeof(CGFloat), host);
++	}
+ 	return SetEventParameter(e, name, type, size, data);
+ }
+ 
+@@ -2287,12 +2580,18 @@ static struct hfn legacy_fns[] = {
+ 	R("_CreateStandardAlert", t_CreateStandardAlert),
+ 	G("_RunStandardAlert", w_RunStandardAlert, "i:oup"),
+ 	G("_StandardAlert", w_StandardAlert, "i:ipppp"),
++	G("_GetDateTime", w_GetDateTime, "v:p"),
+ 	G("_MPProcessors", w_MPProcessors, "u:"),
++	G("_MPAllocateTaskStorageIndex", w_MPAllocateTaskStorageIndex, "i:p"),
++	G("_MPDeallocateTaskStorageIndex", MPDeallocateTaskStorageIndex, "i:u"),
++	G("_MPGetTaskStorageValue", w_MPGetTaskStorageValue, "u:u"),
++	G("_MPSetTaskStorageValue", MPSetTaskStorageValue, "i:up"),
+ 	G("__MPIsFullyInitialized", _MPIsFullyInitialized, "b:"),
+ 	G("_MPAllocateAligned", w_MPAllocateAligned, "u:uBu"),
+ 	G("_MPFree", gfree, "v:u"),
+ 	G("_CFPropertyListCreateWithStream", CFPropertyListCreateWithStream, "o:ooiuWO"),
+ 	R("_PBMakeFSRefSync", t_PBMakeFSRefSync),
++	G("_PBHGetVInfoSync", w_PBHGetVInfoSync, "i:p"),
+ 	G("_PBHGetVolParmsSync", w_PBHGetVolParmsSync, "i:p"),
+ 	G("_PBHGetDirAccessSync", w_PBHGetDirAccessSync, "i:p"),
+ 	G("_FSIterateForks", w_FSIterateForks, "i:ppppp"),
+@@ -2300,6 +2599,8 @@ static struct hfn legacy_fns[] = {
+ 	G("_FSAllocateFork", w_FSAllocateFork, "i:iuullp"),
+ 	G("_FSpMakeFSRef", w_FSpMakeFSRef, "i:pp"),
+ 	G("_FSMakeFSSpec", w_FSMakeFSSpec, "i:iupp"),
++	G("_HSetVol", w_HSetVol, "i:pii"),
++	G("_HGetVol", w_HGetVol, "i:ppp"),
+ 	G("_FSpOpenResFile", w_FSpOpenResFile, "i:pi"),
+ 	R("_FSCreateFileUnicode", t_FSCreateFileUnicode),
+ 	R("_FSCreateDirectoryUnicode", t_FSCreateDirectoryUnicode),
+diff --git a/src/pthread.c b/src/pthread.c
+index cfb68ab..5a903df 100644
+--- a/src/pthread.c
++++ b/src/pthread.c
+@@ -443,9 +443,14 @@ static void t_detach(uint32_t *args, struct hres *r)
+ 			status, A(0), self_rec, host == pthread_self());
+ 	RET(status);
+ }
++static _Atomic g32 application_thread_id;
++
+ static g32 guest_thread_self(void)
+ {
+-	if (!self_rec) self_rec = thread_record(pthread_self());
++	if (!self_rec) {
++		self_rec = thread_record(pthread_self());
++		if (pthread_main_np()) application_thread_id = self_rec;
++	}
+ 	return self_rec;
+ }
+ 
+@@ -464,6 +469,40 @@ static int w_GetCurrentThread(g32 *out)
+ 	memcpy(out, &id, sizeof id);
+ 	return noErr;
+ }
++
++// The application thread is the only Carbon Thread Manager thread currently
++// represented by mac32. POSIX workers are not registered Carbon threads.
++static pthread_mutex_t terminator_lock = PTHREAD_MUTEX_INITIALIZER;
++static g32 application_terminator, application_terminator_context;
++
++static void carbon_application_terminator(ThreadID thread, void *unused)
++{
++	pthread_mutex_lock(&terminator_lock);
++	g32 callback = application_terminator;
++	g32 context = application_terminator_context;
++	pthread_mutex_unlock(&terminator_lock);
++
++	g32 id = application_thread_id;
++	if (!id && pthread_main_np()) id = guest_thread_self();
++	if (callback && id) gcall(callback, 2, id, context);
++}
++
++static int w_SetThreadTerminator(g32 id, g32 callback, g32 context)
++{
++	if (id == kCurrentThreadID) id = guest_thread_self();
++	if (id != kApplicationThreadID && (!id || id != application_thread_id)) return threadNotFoundErr;
++
++	pthread_mutex_lock(&terminator_lock);
++	OSErr status = SetThreadTerminator(kApplicationThreadID,
++		callback ? carbon_application_terminator : NULL, NULL);
++	if (status == noErr) {
++		application_terminator = callback;
++		application_terminator_context = context;
++	}
++	pthread_mutex_unlock(&terminator_lock);
++	return status;
++}
++
+ static void t_get_stackaddr_np(uint32_t *args, struct hres *r)
+ {
+ 	RET(A(0) && A(0) == self_rec ? cpu_guest_stack_bounds(NULL) : 0);
+@@ -609,6 +648,7 @@ static struct hfn pth[] = {
+ 	R("_thread_resume", t_thread_resume), R("_thread_policy_set", t_thread_policy_set), R("_pthread_join", t_join), R("_pthread_detach", t_detach),
+ 	R("_pthread_self", t_self), R("_pthread_equal", t_equal), R("_pthread_kill", t_kill),
+ 	G("_GetCurrentThread", w_GetCurrentThread, "i:p"),
++	G("_SetThreadTerminator", w_SetThreadTerminator, "i:uuu"),
+ 	R("_pthread_get_stackaddr_np", t_get_stackaddr_np), R("_pthread_get_stacksize_np", t_get_stacksize_np),
+ 	G("_semaphore_create", semaphore_create, "i:upii"),
+ 	G("_semaphore_destroy", semaphore_destroy, "i:uu"),
+diff --git a/src/quickdraw.m b/src/quickdraw.m
+index 6aeb5f3..52dfd89 100644
+--- a/src/quickdraw.m
++++ b/src/quickdraw.m
+@@ -16,8 +16,15 @@
+ #import <QuartzCore/QuartzCore.h>
+ #include "thunks.h"
+ #include <pthread.h>
++#include <stdatomic.h>
+ #include <sys/mman.h>
+ 
++// QuickDraw's randSeed is separate from the libc random-number generators.
++static _Atomic int32_t qd_random_seed = 1;
++
++static void w_SetQDGlobalsRandomSeed(int32_t seed) { qd_random_seed = seed; }
++static int32_t w_GetQDGlobalsRandomSeed(void) { return qd_random_seed; }
++
+ // ---- ports --------------------------------------------------------------------------------
+ // guest port record: +0 'qdpt', +4 master pointer (= PixMapHandle) -> +8 PixMap
+ enum { P_MAGIC = 0, P_MASTER = 4, P_PIXMAP = 8, P_SIZE = 64 };
+@@ -474,6 +481,8 @@ static void t_vm_allocate(uint32_t *args, struct hres *r)
+ static void t_vm_deallocate(uint32_t *args, struct hres *r) { if (A(1)) low_free(A(1)); RET(0); }
+ 
+ static struct hfn qd[] = {
++	G("_SetQDGlobalsRandomSeed", w_SetQDGlobalsRandomSeed, "v:i"),
++	G("_GetQDGlobalsRandomSeed", w_GetQDGlobalsRandomSeed, "i:"),
+ 	R("_IsValidPort", t_IsValidPort), R("_GetPort", t_GetPort), R("_SetPort", t_SetPort),
+ 	R("_DMGetFirstScreenDevice", t_DMGetFirstScreenDevice), R("_DMGetNextScreenDevice", t_DMGetNextScreenDevice),
+ 	R("_DMGetDisplayIDByGDevice", t_DMGetDisplayIDByGDevice), R("_DMGetGDeviceByDisplayID", t_DMGetGDeviceByDisplayID),

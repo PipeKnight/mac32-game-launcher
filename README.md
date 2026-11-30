@@ -1,0 +1,52 @@
+# Mac32 Game Launcher
+
+A native Apple silicon launcher for selected 32-bit Intel Mac games. It starts the original Mac installation in mac32 under Rosetta and uses the game's own Steam integration.
+
+## Play
+
+1. Sign in to Steam and install the original Mac game.
+2. Open **Mac32 Game Launcher**, click **Choose Game…** or drop the game's `.app` from Finder.
+3. The launcher detects the exact Mac build and loads its profile. Review any optional settings and click **Play**. Keep the original installation layout, including adjacent game data.
+
+An unsupported build is shown in red. **Create GitHub Issue…** opens a draft in this private repository. It includes the detected bundle ID, version, architecture and executable hash when available. The launcher doesn’t include your local path or send the report for you.
+
+| Steam edition | Mac build | Playtest on Apple M4, macOS 15.7.7 |
+| --- | --- | --- |
+| GRID 2 (`44350`) | `1.0 (60249.16319)` | Finished an offline event, quit from the menu and reloaded the Steam profile. |
+| Borderlands: The Pre-Sequel (`261640`) | `1.0.7 (133511)` | Played **Welcome to Helios**, used **Save and Quit**, and reloaded the mission checkpoint. |
+| Colin McRae Rally (`287340`) | Unity `4.3.4f1` | Finished **Australia Stage 2** and quit normally. The eight splits persisted across restart; the penalty-inclusive result was not verified on reload. |
+
+The table describes compatibility playtests. The two standalone builds of the original GRID are separate from Steam GRID 2 and are not recognized as that game.
+
+### Recommended settings and logs
+
+- **GRID 2:** the optional launch switch disables Cloth and Water tessellation in an existing configuration. This avoids the Apple OpenGL hang observed on track load. The original XML is backed up as `hardware_settings_config.before.xml` beside the session log if a change is needed. With GRID 2 closed, copy the backup back to `~/Library/Application Support/Feral Interactive/Grid 2/HardwareSettings/hardware_settings_config.xml` to undo it. The switch starts off, and resolution, antialiasing and saves are left alone. You can also set both effects to **Low** in-game.
+- **Borderlands and Colin McRae Rally:** the game card gives tested starting points; the launcher leaves graphics settings to the game's own controls. Retina resolution and device-specific presets require separate tests per title.
+
+Use **Show Logs** in the launcher. Each session is under `~/Library/Logs/Mac32 Game Launcher/`, with a game-specific helper identity and a `session.log`.
+
+## Build from source
+
+Use Apple silicon, macOS 15 or newer, Rosetta and Xcode with the macOS 26.2 SDK. From this repository:
+
+```sh
+bash build.sh
+```
+
+The script pins mac32, LLVM and the shared patches from DiRT 3 v0.5.2, then applies the compatibility runtime patches in `patches/series`. It runs mac32's self-test and builds and verifies the signed local `.app` under `build/`. To reuse a clean LLVM 17.0.6 checkout with the mac32 build dependencies, set `MAC32_LLVM_SOURCE` to its path.
+
+The mac32 runtime retains its upstream GPL-3.0-or-later license; its source, patch references and third-party notices are available from the pinned build inputs. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
+
+The Intel helper allows dynamic loading of Valve's signed Steam client library from the user's installation. mac32 checks its Valve code-signing requirement before loading it. The native launcher keeps standard library validation.
+
+### Smoke checks
+
+After building, compile the smoke runner and pass any installed supported bundles to check the actual build fingerprints:
+
+```sh
+xcrun swiftc -swift-version 6 -o build/smoke \
+    tests/Smoke.swift launcher/GameProfile.swift launcher/GameLaunch.swift
+build/smoke "/absolute/path/to/Grid 2.app"
+```
+
+The settings regression uses a temporary copy. With Steam running, `build/smoke --launch <game.app> <launcher.app> <logs-directory>` exercises the same signed helper and launch arguments as the GUI; quit the game normally within 60 seconds.

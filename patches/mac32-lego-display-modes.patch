@@ -1,0 +1,80 @@
+diff --git a/patches/lego_display_modes.c b/patches/lego_display_modes.c
+new file mode 100644
+index 0000000..250dd5a
+--- /dev/null
++++ b/patches/lego_display_modes.c
+@@ -0,0 +1,23 @@
++#include "../src/patches.h"
++
++static int logical_display_modes;
++
++int lego_logical_display_modes_active(void)
++{
++	return logical_display_modes;
++}
++
++static int apply(struct image *image)
++{
++	(void)image;
++	logical_display_modes = 1;
++	return 1;
++}
++
++const struct guest_patch patch_lego_display_modes = {
++	.library = "LEGO Star Wars Saga",
++	.sha256 = "c6ddb3bbaf09f9fa504403493896cd8c7a1841aa970706be58fa75b057d303ea",
++	.game = "LEGO The Complete Saga, Steam 32440",
++	.what = "include logical HiDPI display modes",
++	.apply = apply,
++};
+diff --git a/src/apple.m b/src/apple.m
+index 41c10ba..66bfaa1 100644
+--- a/src/apple.m
++++ b/src/apple.m
+@@ -225,12 +225,15 @@ static void add_dirt3_render_mode(CFMutableArrayRef modes, CGDisplayModeRef desk
+ 	}
+ }
+ 
++extern int lego_logical_display_modes_active(void);
++
+ static CFArrayRef w_CGDisplayCopyAllDisplayModes(CGDirectDisplayID display, CFDictionaryRef options)
+ {
+-	if (!dirt3_version_patch_active() || options)
++	const int dirt3 = dirt3_version_patch_active();
++	if (options || (!dirt3 && !lego_logical_display_modes_active()))
+ 		return CGDisplayCopyAllDisplayModes(display, options);
+ 
+-	// The game compares mode dimensions to the desktop's logical size.
++	// These games compare mode dimensions to the desktop's logical size.
+ 	// macOS can exclude the matching HiDPI modes from the default list.
+ 	const void *keys[] = { kCGDisplayShowDuplicateLowResolutionModes };
+ 	const void *values[] = { kCFBooleanTrue };
+@@ -238,7 +241,7 @@ static CFArrayRef w_CGDisplayCopyAllDisplayModes(CGDirectDisplayID display, CFDi
+ 		&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+ 	CFArrayRef modes = CGDisplayCopyAllDisplayModes(display, options);
+ 	if (options) CFRelease(options);
+-	if (!modes) return NULL;
++	if (!modes || !dirt3) return modes;
+ 
+ 	CGDisplayModeRef desktop = CGDisplayCopyDisplayMode(display);
+ 	if (!desktop) return modes;
+diff --git a/src/patches.c b/src/patches.c
+index bf1194d..f9c160b 100644
+--- a/src/patches.c
++++ b/src/patches.c
+@@ -10,6 +10,7 @@ extern const struct guest_patch patch_dirt3_2015_version;
+ extern const struct guest_patch patch_grid2_version, patch_cmr_mono_gc;
+ extern const struct guest_patch patch_showdown_eon;
+ extern const struct guest_patch patch_gta3_cider_options;
++extern const struct guest_patch patch_lego_display_modes;
+ static const struct guest_patch *const all[] = {
+ 	&patch_source2024_vguimatsurface,
+ 	&patch_css2024_launcher,
+@@ -18,6 +19,7 @@ static const struct guest_patch *const all[] = {
+ 	&patch_cmr_mono_gc,
+ 	&patch_showdown_eon,
+ 	&patch_gta3_cider_options,
++	&patch_lego_display_modes,
+ };
+ 
+ int patch_jump(struct image *img, const char *fn, struct hfn *h)

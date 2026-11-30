@@ -1,0 +1,78 @@
+#!/bin/bash
+set -euo pipefail
+
+project="$(cd "$(dirname "$0")" && pwd -P)"
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/mac32-game-launcher.XXXXXX")"
+runtime="$scratch/mac32"
+dirt3="$scratch/dirt3"
+upstream=dcfed5b9ad1ca1356bddd39ac6a26e564d536c28
+dirt3_revision=232005311a2a649c0ed15803af487bce6b72316b
+llvm_revision=6009708b4367171ccdbf4b5905cb6a803753fe18
+
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+export LLVM="$scratch/llvm-project"
+export MACOSX_DEPLOYMENT_TARGET=15.0
+
+/usr/bin/arch -x86_64 /usr/bin/true
+sdk="$(xcrun --sdk macosx --show-sdk-path)"
+jobs="$(sysctl -n hw.logicalcpu)"
+
+git clone --depth 1 --branch v0.5.2 \
+    https://github.com/PipeKnight/dirt3-apple-silicon-launcher.git "$dirt3"
+git -C "$dirt3" cat-file -e "$dirt3_revision^{commit}"
+git clone https://github.com/Shagulka/mac32.git "$runtime"
+git -C "$runtime" checkout --detach "$upstream"
+
+patches=(
+    feral-entrypoint startup-memory display-and-dualsense steam-cloud
+    modern-gamepads gpu-frame-time stadia-rumble language-preferences
+)
+for name in "${patches[@]}"; do
+    git -C "$dirt3" show "$dirt3_revision:patches/mac32-$name.patch" | git -C "$runtime" apply -
+done
+while IFS= read -r patch; do
+    git -C "$runtime" apply "$project/patches/$patch"
+done < "$project/patches/series"
+
+if [[ -n "${MAC32_LLVM_SOURCE:-}" ]]; then
+    source="$(cd "$MAC32_LLVM_SOURCE" && pwd -P)"
+    [[ -d "$source/libcxx/src" ]] || { printf 'LLVM checkout is missing libcxx/src.\n' >&2; exit 1; }
+    ln -s "$source" "$LLVM"
+else
+    "$runtime/tools/get-llvm.sh"
+fi
+if [[ "$(git -C "$LLVM" rev-parse HEAD)" != "$llvm_revision" || -n "$(git -C "$LLVM" status --porcelain)" ]]; then
+    printf 'Expected a clean LLVM 17.0.6 checkout at %s.\n' "$llvm_revision" >&2
+    exit 1
+fi
+
+make -C "$runtime" -j"$jobs" CC="/usr/bin/clang -isysroot \"$sdk\"" mac32
+make -C "$runtime" -j"$jobs" app
+"$runtime/bin/mac32" selftest
+
+mkdir -p "$project/build"
+output="$(mktemp -d "$project/build/launcher.XXXXXX")"
+app="$output/Mac32 Game Launcher.app"
+helper="$app/Contents/Helpers/Mac32.app"
+resources="$app/Contents/Resources"
+mkdir -p "$helper/Contents/MacOS/guest" "$resources" "$app/Contents/MacOS"
+cp "$project/launcher/Info.plist" "$app/Contents/Info.plist"
+cp "$runtime/Mac32.app/Contents/Info.plist" "$helper/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c 'Delete :CFBundleDocumentTypes' "$helper/Contents/Info.plist"
+cp "$runtime/Mac32.app/Contents/MacOS/mac32" "$helper/Contents/MacOS/"
+for name in libmac32rt libmac32cxx libmac32cxx2 libmac32ios; do
+    cp "$runtime/Mac32.app/Contents/MacOS/guest/$name.dylib" "$helper/Contents/MacOS/guest/"
+done
+cp "$project/launcher/runtime.entitlements" "$resources/"
+cp "$runtime/COPYING" "$runtime/NOTICE" "$runtime/third_party/LICENSE-Steamworks.NET.txt" "$resources/"
+cp "$LLVM/LICENSE.TXT" "$resources/LICENSE-LLVM.txt"
+xcrun swiftc -swift-version 6 -target arm64-apple-macos15.0 -O \
+    -o "$app/Contents/MacOS/Mac32GameLauncher" "$project/launcher/"*.swift
+
+for library in "$helper/Contents/MacOS/guest/"*.dylib; do
+    codesign --force --sign - "$library"
+done
+codesign --force --sign - --options runtime --entitlements "$resources/runtime.entitlements" "$helper"
+codesign --force --sign - --options runtime "$app"
+codesign --verify --deep --strict "$app"
+printf '\nApplication: %s\n' "$app"

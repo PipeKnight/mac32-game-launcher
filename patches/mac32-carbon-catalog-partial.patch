@@ -1,0 +1,33 @@
+diff --git a/src/legacy.m b/src/legacy.m
+--- a/src/legacy.m
++++ b/src/legacy.m
+@@ -2736,19 +2736,25 @@
+ {
+ 	const size_t permissions = offsetof(FSCatalogInfo, permissions);
+ 	const size_t tail = offsetof(FSCatalogInfo, finderInfo);
+-	g32 security = fields & kFSCatInfoFSFileSecurityRef ? hobj_wrap(host->permissions.fileSec) : 0;
+ 	memcpy(guest, host, permissions + 12);
+-	memcpy(guest + permissions + 12, &security, sizeof security);
++	if (fields & kFSCatInfoFSFileSecurityRef) {
++		g32 security = hobj_wrap(host->permissions.fileSec);
++		memcpy(guest + permissions + 12, &security, sizeof security);
++	}
+ 	memcpy(guest + permissions + 16, (const unsigned char *)host + tail, sizeof *host - tail);
+ }
+ 
+ static void t_FSGetCatalogInfo(uint32_t *args, struct hres *r)
+ {
+ 	FSCatalogInfo info = {0};
+ 	const FSRef *ref = G2H(A(0));
+-	OSStatus status = FSGetCatalogInfo(ref, A(1), A(2) ? &info : NULL,
++	unsigned char *guest_info = G2H(A(2));
++	// Carbon only updates the requested fields. Preserve values the caller
++	// already supplied without unwrapping the output-only security reference.
++	if (guest_info) unpack_catalog_info(&info, guest_info, kFSCatInfoNone);
++	OSStatus status = FSGetCatalogInfo(ref, A(1), guest_info ? &info : NULL,
+ 		G2H(A(3)), NULL, G2H(A(5)));
+ 	if (status == noErr && A(4)) status = encode_process_spec(ref, G2H(A(4)));
+-	if (status == noErr && A(2)) pack_catalog_info(G2H(A(2)), &info, A(1));
++	if (status == noErr && guest_info) pack_catalog_info(guest_info, &info, A(1));
+ 	RET(status);
+ }

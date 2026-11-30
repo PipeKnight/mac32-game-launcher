@@ -1,0 +1,253 @@
+diff --git a/src/pthread.c b/src/pthread.c
+index 3eda9ea..1ee664c 100644
+--- a/src/pthread.c
++++ b/src/pthread.c
+@@ -466,6 +466,7 @@ static void t_detach(uint32_t *args, struct hres *r)
+ 	RET(status);
+ }
+ static _Atomic g32 application_thread_id;
++static _Thread_local g32 carbon_worker_id;
+ 
+ static g32 guest_thread_self(void)
+ {
+@@ -487,7 +488,7 @@ static int w_GetCurrentThread(g32 *out)
+ 	if (!out) return paramErr;
+ 	// Native Thread Manager IDs are pointer-sized. Reuse mac32's stable
+ 	// per-thread guest handle rather than truncating the native ID.
+-	const g32 id = guest_thread_self();
++	const g32 id = carbon_worker_id ? carbon_worker_id : guest_thread_self();
+ 	memcpy(out, &id, sizeof id);
+ 	return noErr;
+ }
+@@ -506,11 +507,181 @@ static int w_GetThreadCurrentTaskRef(g32 *out)
+ 
+ static int w_YieldToAnyThread(void) { return YieldToAnyThread(); }
+ 
+-// The application thread is the only Carbon Thread Manager thread currently
+-// represented by mac32. POSIX workers are not registered Carbon threads.
++static int w_GetDefaultThreadStackSize(ThreadStyle style, void *out)
++{
++	if (!out) return paramErr;
++	Size native_size;
++	OSErr status = GetDefaultThreadStackSize(style, &native_size);
++	if (status != noErr) return status;
++	if (native_size < 0 || native_size > INT32_MAX) return paramErr;
++	int32_t guest_size = (int32_t)native_size;
++	memcpy(out, &guest_size, sizeof guest_size);
++	return noErr;
++}
++
++// Intel CFM-free UPPs carry the guest function address. Only the native
++// trampoline, never the i386 address, is passed to Carbon.
++static g32 w_NewThreadUPP(g32 callback) { return callback; }
++static void w_DisposeThreadUPP(g32 callback) { (void)callback; }
++static g32 w_InvokeThreadEntryUPP(g32 argument, g32 entry) { return (g32)gcall(entry, 1, argument); }
++static void w_InvokeThreadTerminationUPP(g32 id, g32 context, g32 callback)
++{
++	gcall(callback, 2, id, context);
++}
++
++struct carbon_thread_entry {
++	struct carbon_thread_entry *next;
++	ThreadID native_id;
++	g32 entry, argument, id;
++	g32 terminator, terminator_context;
++	uint32_t stack_size;
++	void *result;
++};
++
+ static pthread_mutex_t terminator_lock = PTHREAD_MUTEX_INITIALIZER;
++static struct carbon_thread_entry *carbon_workers;
+ static g32 application_terminator, application_terminator_context;
+ 
++// Caller holds terminator_lock.
++static struct carbon_thread_entry *find_carbon_worker(g32 id)
++{
++	struct carbon_thread_entry *worker = carbon_workers;
++	while (worker && worker->id != id) worker = worker->next;
++	return worker;
++}
++
++static bool carbon_native_thread_id(g32 id, ThreadID *out)
++{
++	if (id <= kApplicationThreadID) {
++		*out = id;
++		return true;
++	}
++	if (id == application_thread_id) {
++		*out = kApplicationThreadID;
++		return true;
++	}
++	struct carbon_thread_entry *worker = find_carbon_worker(id);
++	if (!worker) return false;
++	*out = worker->native_id;
++	return true;
++}
++
++static OSErr carbon_thread_for_task(g32 task, g32 id, ThreadTaskRef *native_task, ThreadID *native_id)
++{
++	OSErr status = GetThreadCurrentTaskRef(native_task);
++	if (status != noErr) return status;
++	// Thread Manager tasks are process-local. Validate the handle without
++	// interpreting an arbitrary guest value as a host object.
++	if (!task || task != hobj_wrap(*native_task)) return threadProtocolErr;
++	pthread_mutex_lock(&terminator_lock);
++	bool found = carbon_native_thread_id(id, native_id);
++	pthread_mutex_unlock(&terminator_lock);
++	return found ? noErr : threadNotFoundErr;
++}
++
++static int w_GetThreadStateGivenTaskRef(g32 task, g32 id, void *out)
++{
++	if (!out) return paramErr;
++	ThreadTaskRef native_task;
++	ThreadID native_id;
++	OSErr status = carbon_thread_for_task(task, id, &native_task, &native_id);
++	if (status != noErr) return status;
++	ThreadState state;
++	_Static_assert(sizeof state == 2, "i386 ThreadState width");
++	status = GetThreadStateGivenTaskRef(native_task, native_id, &state);
++	if (status == noErr) memcpy(out, &state, sizeof state);
++	return status;
++}
++
++static int w_SetThreadReadyGivenTaskRef(g32 task, g32 id)
++{
++	ThreadTaskRef native_task;
++	ThreadID native_id;
++	OSErr status = carbon_thread_for_task(task, id, &native_task, &native_id);
++	return status == noErr ? SetThreadReadyGivenTaskRef(native_task, native_id) : status;
++}
++
++static int w_SetThreadStateEndCritical(g32 target, ThreadState state, g32 suggested)
++{
++	ThreadID native_target, native_suggested;
++	pthread_mutex_lock(&terminator_lock);
++	bool found = carbon_native_thread_id(target, &native_target) &&
++		carbon_native_thread_id(suggested, &native_suggested);
++	pthread_mutex_unlock(&terminator_lock);
++	if (!found) return threadNotFoundErr;
++	// Native Carbon may suspend the caller here, so the registry lock must be released first.
++	return SetThreadStateEndCritical(native_target, state, native_suggested);
++}
++
++static void *carbon_thread_start(void *context)
++{
++	const struct carbon_thread_entry *thread = context;
++	carbon_worker_id = thread->id;
++	if (!cpu_guest_stack_bounds(NULL)) cpu_thread_init(thread->stack_size);
++	g32 result = w_InvokeThreadEntryUPP(thread->argument, thread->entry);
++	if (thread->result) memcpy(thread->result, &result, sizeof result);
++	return G2H(result);
++}
++
++static void carbon_worker_terminator(ThreadID native_id, void *context)
++{
++	(void)native_id;
++	struct carbon_thread_entry *thread = context;
++	pthread_mutex_lock(&terminator_lock);
++	struct carbon_thread_entry **link = &carbon_workers;
++	while (*link && *link != thread) link = &(*link)->next;
++	if (*link) *link = thread->next;
++	pthread_mutex_unlock(&terminator_lock);
++
++	g32 id = thread->id, callback = thread->terminator, argument = thread->terminator_context;
++	free(thread);
++	if (callback) w_InvokeThreadTerminationUPP(id, argument, callback);
++	if (carbon_worker_id == id) carbon_worker_id = 0;
++}
++
++static int w_NewThread(ThreadStyle style, g32 entry, g32 argument, int32_t stack_size,
++	ThreadOptions options, void *result, void *out)
++{
++	if (!out || !entry || stack_size < 0) return paramErr;
++	struct carbon_thread_entry *thread = malloc(sizeof *thread);
++	if (!thread) return memFullErr;
++	*thread = (struct carbon_thread_entry){
++		.entry = entry, .argument = argument, .result = result,
++		.stack_size = stack_size < (8 << 20) ? (8 << 20) : (uint32_t)stack_size,
++	};
++	ThreadID native_id;
++	// Keep the worker suspended until its guest ID and cleanup are installed.
++	OSErr status = NewThread(style, carbon_thread_start, thread, stack_size,
++		options | kNewSuspend, NULL, &native_id);
++	if (status != noErr) {
++		free(thread);
++		return status;
++	}
++	// Keep this native terminator installed; guest registrations only change its callback.
++	status = SetThreadTerminator(native_id, carbon_worker_terminator, thread);
++	if (status != noErr) {
++		DisposeThread(native_id, NULL, false);
++		free(thread);
++		return status;
++	}
++	g32 id = hobj_wrap((void *)(uintptr_t)native_id);
++	thread->native_id = native_id;
++	thread->id = id;
++	pthread_mutex_lock(&terminator_lock);
++	thread->next = carbon_workers;
++	carbon_workers = thread;
++	pthread_mutex_unlock(&terminator_lock);
++	if (!(options & kNewSuspend)) {
++		status = SetThreadState(native_id, kReadyThreadState, kNoThreadID);
++		if (status != noErr) {
++			DisposeThread(native_id, NULL, false);
++			return status;
++		}
++	}
++	memcpy(out, &id, sizeof id);
++	return noErr;
++}
++
+ static void carbon_application_terminator(ThreadID thread, void *unused)
+ {
+ 	pthread_mutex_lock(&terminator_lock);
+@@ -520,15 +691,24 @@ static void carbon_application_terminator(ThreadID thread, void *unused)
+ 
+ 	g32 id = application_thread_id;
+ 	if (!id && pthread_main_np()) id = guest_thread_self();
+-	if (callback && id) gcall(callback, 2, id, context);
++	if (callback && id) w_InvokeThreadTerminationUPP(id, context, callback);
+ }
+ 
+ static int w_SetThreadTerminator(g32 id, g32 callback, g32 context)
+ {
+-	if (id == kCurrentThreadID) id = guest_thread_self();
+-	if (id != kApplicationThreadID && (!id || id != application_thread_id)) return threadNotFoundErr;
++	if (id == kCurrentThreadID) id = carbon_worker_id ? carbon_worker_id : guest_thread_self();
+ 
+ 	pthread_mutex_lock(&terminator_lock);
++	if (id != kApplicationThreadID && (!id || id != application_thread_id)) {
++		struct carbon_thread_entry *worker = find_carbon_worker(id);
++		OSErr status = worker ? noErr : threadNotFoundErr;
++		if (worker) {
++			worker->terminator = callback;
++			worker->terminator_context = context;
++		}
++		pthread_mutex_unlock(&terminator_lock);
++		return status;
++	}
+ 	OSErr status = SetThreadTerminator(kApplicationThreadID,
+ 		callback ? carbon_application_terminator : NULL, NULL);
+ 	if (status == noErr) {
+@@ -686,6 +866,19 @@ static struct hfn pth[] = {
+ 	R("_pthread_self", t_self), R("_pthread_equal", t_equal), R("_pthread_kill", t_kill),
+ 	G("_GetCurrentThread", w_GetCurrentThread, "i:p"),
+ 	G("_GetThreadCurrentTaskRef", w_GetThreadCurrentTaskRef, "i:p"),
++	G("_GetThreadStateGivenTaskRef", w_GetThreadStateGivenTaskRef, "i:uup"),
++	G("_SetThreadReadyGivenTaskRef", w_SetThreadReadyGivenTaskRef, "i:uu"),
++	G("_GetDefaultThreadStackSize", w_GetDefaultThreadStackSize, "i:up"),
++	G("_NewThreadEntryUPP", w_NewThreadUPP, "u:u"),
++	G("_DisposeThreadEntryUPP", w_DisposeThreadUPP, "v:u"),
++	G("_InvokeThreadEntryUPP", w_InvokeThreadEntryUPP, "u:uu"),
++	G("_NewThreadTerminationUPP", w_NewThreadUPP, "u:u"),
++	G("_DisposeThreadTerminationUPP", w_DisposeThreadUPP, "v:u"),
++	G("_InvokeThreadTerminationUPP", w_InvokeThreadTerminationUPP, "v:uuu"),
++	G("_NewThread", w_NewThread, "i:uuuiupp"),
++	G("_ThreadBeginCritical", ThreadBeginCritical, "i:"),
++	G("_ThreadEndCritical", ThreadEndCritical, "i:"),
++	G("_SetThreadStateEndCritical", w_SetThreadStateEndCritical, "i:uuu"),
+ 	G("_YieldToAnyThread", w_YieldToAnyThread, "i:"),
+ 	G("_SetThreadTerminator", w_SetThreadTerminator, "i:uuu"),
+ 	R("_pthread_get_stackaddr_np", t_get_stackaddr_np), R("_pthread_get_stacksize_np", t_get_stacksize_np),

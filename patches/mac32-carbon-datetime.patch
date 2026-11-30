@@ -1,0 +1,68 @@
+diff --git a/src/legacy.m b/src/legacy.m
+index 6d63e6d..41023de 100644
+--- a/src/legacy.m
++++ b/src/legacy.m
+@@ -1525,10 +1525,11 @@ static int w_ActivateTSMDocument(void *document) { return ActivateTSMDocument(do
+ static int w_DeleteTSMDocument(void *document) { return DeleteTSMDocument(document); }
+ static int w_FixTSMDocument(void *document) { return FixTSMDocument(document); }
+ static int w_UseInputWindow(void *document, int use_window) { return UseInputWindow(document, use_window != 0); }
++static const int64_t mac_epoch_delta = 2082844800LL;
++
+ static void w_GetDateTime(uint32_t *seconds)
+ {
+ 	if (!seconds) return;
+-	const int64_t mac_epoch_delta = 2082844800LL;
+ 	time_t now = time(NULL);
+ 	struct tm local;
+ 	long offset = localtime_r(&now, &local) ? local.tm_gmtoff : 0;
+@@ -1536,6 +1537,42 @@ static void w_GetDateTime(uint32_t *seconds)
+ 	*seconds = (uint32_t)(now + mac_epoch_delta + offset);
+ }
+ 
++_Static_assert(sizeof(LongDateTime) == 8 && sizeof(LongDateRec) == 28, "i386 LongDate layout");
++
++static void w_LongSecondsToDate(const void *guest_seconds, void *guest_date)
++{
++	if (!guest_seconds || !guest_date) return;
++	LongDateTime seconds;
++	memcpy(&seconds, guest_seconds, sizeof seconds);
++	if (seconds < INT64_MIN + mac_epoch_delta) return;
++
++	// Classic clock seconds already represent local wall time. Decode them
++	// without applying the host timezone a second time.
++	time_t unix_seconds = seconds - mac_epoch_delta;
++	struct tm parts;
++	if (!gmtime_r(&unix_seconds, &parts)) return;
++	int64_t year = (int64_t)parts.tm_year + 1900;
++	int64_t year_of_era = year > 0 ? year : 1 - year;
++	if (year_of_era > INT16_MAX) return;
++
++	// Gregorian weeks start on Sunday; the week containing January 1 is week 1.
++	int january_weekday = (parts.tm_wday - parts.tm_yday % 7 + 7) % 7;
++	LongDateRec date = {.ld = {
++		.era = year > 0 ? 0 : -1,
++		.year = (short)year_of_era,
++		.month = parts.tm_mon + 1,
++		.day = parts.tm_mday,
++		.hour = parts.tm_hour,
++		.minute = parts.tm_min,
++		.second = parts.tm_sec,
++		.dayOfWeek = parts.tm_wday + 1,
++		.dayOfYear = parts.tm_yday + 1,
++		.weekOfYear = (parts.tm_yday + january_weekday) / 7 + 1,
++		.pm = parts.tm_hour >= 12,
++	}};
++	memcpy(guest_date, &date, sizeof date);
++}
++
+ static uint32_t w_MPProcessors(void) { return (uint32_t)[[NSProcessInfo processInfo] activeProcessorCount]; }
+ 
+ static OSStatus w_MPAllocateTaskStorageIndex(uint32_t *guest_index)
+@@ -2665,6 +2702,7 @@ static struct hfn legacy_fns[] = {
+ 	G("_RunStandardAlert", w_RunStandardAlert, "i:oup"),
+ 	G("_StandardAlert", w_StandardAlert, "i:ipppp"),
+ 	G("_GetDateTime", w_GetDateTime, "v:p"),
++	G("_LongSecondsToDate", w_LongSecondsToDate, "v:pp"),
+ 	G("_MPProcessors", w_MPProcessors, "u:"),
+ 	G("_MPAllocateTaskStorageIndex", w_MPAllocateTaskStorageIndex, "i:p"),
+ 	G("_MPDeallocateTaskStorageIndex", MPDeallocateTaskStorageIndex, "i:u"),

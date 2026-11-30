@@ -1,0 +1,398 @@
+diff --git a/patches/gta3_cider_options.c b/patches/gta3_cider_options.c
+new file mode 100644
+index 0000000..0fe10d2
+--- /dev/null
++++ b/patches/gta3_cider_options.c
+@@ -0,0 +1,37 @@
++#include "../src/patches.h"
++#include <string.h>
++
++static void duplicate_options(uint32_t *args, struct hres *result)
++{
++	const char *options = args[0] ? G2H(args[0]) : "";
++	result->rax = gstrdup(options);
++}
++
++static struct hfn duplicate_options_bridge =
++	R("_mac32_gta3_duplicate_options", duplicate_options);
++
++static int apply(struct image *image)
++{
++	g32 method = macho_local_sym(image, "-[WineController(Preferences) copyArguments:numArgs:]");
++	if (!method) return 0;
++
++	// Steam still supplies -psn, but omits CiderGameOptions from Info.plist.
++	// Treat absent extra options as empty at this one strdup call.
++	static const uint8_t expected[] = {
++		0x89, 0x04, 0x24, 0xe8, 0x92, 0x36, 0x00, 0x00, 0x89, 0xc6,
++	};
++	uint8_t *site = G2H(method + 0xce);
++	if (memcmp(site, expected, sizeof expected)) return 0;
++
++	int32_t delta = (int32_t)(hfn_stub(&duplicate_options_bridge) - (method + 0xd6));
++	memcpy(site + 4, &delta, sizeof delta);
++	return 1;
++}
++
++const struct guest_patch patch_gta3_cider_options = {
++	.library = "cider",
++	.sha256 = "e8e96ae6ab4230069bc59150036a4d3acfc71afebec0e6e978da60fe48089d49",
++	.game = "Grand Theft Auto III Steam Mac 1.1.0",
++	.what = "treat missing Finder launch options as empty",
++	.apply = apply,
++};
+diff --git a/src/apple.m b/src/apple.m
+index 4f3ced8..1e88dfa 100644
+--- a/src/apple.m
++++ b/src/apple.m
+@@ -1091,7 +1091,9 @@ static struct hfn apple[] = {
+ 	// CGL
+ 	G("_IOPMAssertionCreateWithName", IOPMAssertionCreateWithName, "i:ouop"),
+ 	R("_CGLChoosePixelFormat", t_CGLChoosePixelFormat),
++	G("_CGLDescribePixelFormat", CGLDescribePixelFormat, "i:oiup"),
+ 	R("_CGLCreateContext", t_CGLCreateContext),
++	G("_CGLGetVirtualScreen", CGLGetVirtualScreen, "i:op"),
+ 	R("_CGLQueryRendererInfo", t_CGLQueryRendererInfo),
+ 	G("_CGLDestroyContext", dirt3_destroy_cgl_context, "i:o"),
+ 	G("_CGLClearDrawable", CGLClearDrawable, "i:o"),
+diff --git a/src/libc.c b/src/libc.c
+index ae0be04..a703f03 100644
+--- a/src/libc.c
++++ b/src/libc.c
+@@ -9,6 +9,8 @@
+ #include <time.h>
+ #include <signal.h>
+ #include <errno.h>
++#include <sys/ptrace.h>
++#include <i386/user_ldt.h>
+ #include <sys/time.h>
+ #include <sys/sysctl.h>
+ #include <mach/mach_time.h>
+@@ -220,6 +222,16 @@ static void t_error(uint32_t *args, struct hres *r)
+ 	RET(errno_slot);
+ }
+ 
++static int w_ptrace(int request, int pid, g32 address, int data)
++{
++	// The guest and host share a process. Only the self-directed request is supported.
++	if (request != PT_DENY_ATTACH || pid || address || data) {
++		errno = ENOTSUP;
++		return -1;
++	}
++	return ptrace(PT_DENY_ATTACH, 0, NULL, 0);
++}
++
+ static void t_stack_chk_fail(uint32_t *args, struct hres *r)
+ {
+ 	(void)r;
+@@ -756,6 +768,8 @@ static struct hfn libc[] = {
+ 	G("_getuid", getuid, "u:"),
+ 	G("_raise", raise, "i:i"),
+ 	G("_kill", kill, "i:ii"),
++	G("_ptrace", w_ptrace, "i:iiui"),
++	G("_i386_set_ldt", i386_set_ldt, "i:ipi"),
+ 	G("_alarm", alarm, "u:u"),
+ 	G("_usleep", usleep, "i:u"),
+ 	G("_sleep", sleep, "u:u"),
+diff --git a/src/libc2.c b/src/libc2.c
+index 33b8301..85b6939 100644
+--- a/src/libc2.c
++++ b/src/libc2.c
+@@ -316,6 +316,48 @@ static void t_execve(uint32_t *args, struct hres *r)
+ 	RET(execve(G2H(A(0)), v, e));
+ 	free(v); free(e);
+ }
++
++static char cider_server[PATH_MAX], cider_server_host[PATH_MAX];
++
++void prepare_cider_server(const char *bundle)
++{
++	char path[PATH_MAX], helper[PATH_MAX];
++	int length = snprintf(path, sizeof path, "%s/Contents/Frameworks/wineserver", bundle);
++	uint32_t helper_size = sizeof helper;
++	if (length < 0 || (size_t)length >= sizeof path ||
++	    _NSGetExecutablePath(helper, &helper_size) ||
++	    !realpath(helper, cider_server_host))
++		return;
++	if (!realpath(path, cider_server)) cider_server[0] = '\0';
++}
++
++static void t_execl(uint32_t *args, struct hres *r)
++{
++	const char *path = G2H(A(0));
++	if (!path) { errno = EFAULT; RET(-1); return; }
++	bool cider = *cider_server && !strcmp(path, cider_server);
++	size_t count = 0;
++	while (args[count + 1]) {
++		if (++count == 4096) { errno = E2BIG; RET(-1); return; }
++	}
++
++	// Cider calls execl in the child of fork(). Build argv without allocating
++	// or calling Foundation; the re-exec inherits its environment and FDs.
++	char *argv[count + 5];
++	size_t next = 0, first = 0;
++	if (cider) {
++		argv[next++] = cider_server_host;
++		if (verbose) argv[next++] = "-v";
++		extern int trace_calls;
++		if (trace_calls) argv[next++] = "-t";
++		argv[next++] = cider_server;
++		first = 1;
++	}
++	for (size_t i = first; i < count; i++) argv[next++] = G2H(A(i + 1));
++	argv[next] = NULL;
++	RET(execv(cider ? cider_server_host : path, argv));
++}
++
+ static void t_popen(uint32_t *args, struct hres *r) { RET(gfile_new(popen(G2H(A(0)), G2H(A(1))))); }
+ static void t_pclose(uint32_t *args, struct hres *r) { RET(pclose(gfile_host(A(0)))); }
+ static int w_wait(uint32_t st) { int s = 0; int rc = wait(&s); if (st) *(int32_t *)G2H(st) = s; return rc; }
+@@ -749,7 +791,7 @@ static struct hfn libc2[] = {
+ 	R("_opendir$INODE64$UNIX2003", t_opendir), R("_readdir$INODE64", t_readdir64),
+ 	R("_readdir_r$INODE64", t_readdir_r64),
+ 	G("_fork", fork, "i:"), G("_getppid", getppid, "i:"), G("_setsid", setsid, "i:"),
+-	R("_execvp", t_execvp), R("_execv", t_execv), R("_execve", t_execve),
++	R("_execvp", t_execvp), R("_execv", t_execv), R("_execve", t_execve), R("_execl", t_execl),
+ 	G("_system", system, "i:p"), R("_popen", t_popen), R("_pclose", t_pclose),
+ 	G("_wait", w_wait, "i:p"), G("_waitpid", w_waitpid, "i:ipi"),
+ 	R("_iconv_open", t_iconv_open), R("_iconv_close", t_iconv_close), R("_iconv", t_iconv),
+diff --git a/src/lowmem.c b/src/lowmem.c
+index 4a9ae57..c691af9 100644
+--- a/src/lowmem.c
++++ b/src/lowmem.c
+@@ -17,8 +17,15 @@
+ // the program and EXE_ZONE is handed to the allocator once the program is in.
+ #define EXE_ZONE 0x10000000u
+ static g32 page_next = EXE_ZONE;
++static g32 executable_zone_end = EXE_ZONE;
+ static os_unfair_lock page_lock = OS_UNFAIR_LOCK_INIT;
+ 
++void low_cider_import_layout(void)
++{
++	executable_zone_end = page_next = 0x81000000u;
++	LOG("Cider import diagnostic: allocator starts at %#x\n", page_next);
++}
++
+ // Freed page ranges, sorted by address and merged, so address space is reused.
+ // Without this a long session (Source loads and frees textures and sounds all
+ // the time) walks off the end of the 4 GB space.
+@@ -184,11 +191,12 @@ void low_exe_placed(g32 hi)
+ 	static int done;
+ 	if (done) return;
+ 	done = 1;
+-	if (hi > EXE_ZONE) die("the program ends at %#x, above %#x where mac32's own memory starts", hi, EXE_ZONE);
++	if (hi > executable_zone_end)
++		die("the program ends at %#x, above %#x where mac32's own memory starts", hi, executable_zone_end);
+ 	g32 from = (hi + 0xfffu) & ~0xfffu;
+ 	if (from < 0x00100000) from = 0x00100000;
+ 	os_unfair_lock_lock(&page_lock);
+-	ext_insert(from, EXE_ZONE - from);
++	ext_insert(from, executable_zone_end - from);
+ 	os_unfair_lock_unlock(&page_lock);
+ }
+ 
+diff --git a/src/macho.c b/src/macho.c
+index f9312f9..ad2d3ba 100644
+--- a/src/macho.c
++++ b/src/macho.c
+@@ -534,22 +534,38 @@ static struct image *load_file(const char *rp);
+ void objc_image_loaded(struct image *img);
+ int macho_section(struct image *img, const char *seg, const char *sect, g32 *addr, uint32_t *size);
+ static void tlv_register(struct image *img, g32 vars, uint32_t size);
++static int cider_import_layout;
+ 
+-static void load_deps(struct image *img)
++static void load_dependency(struct image *img, int i)
+ {
+-	for (int i = 0; i < img->ndeps; i++) {
+-		char p[PATH_MAX];
+-		const char *n = img->depname[i];
+-		if (find_dylib(img, n, p)) {
+-			img->dep[i] = load_file(p);
+-			if (!img->dep[i]) die("%s: cannot load %s", img->path, p);
+-		} else if (is_system(n)) {
+-			img->depsys[i] = 1;
+-		} else {
++	char p[PATH_MAX];
++	const char *n = img->depname[i];
++	if (find_dylib(img, n, p)) {
++		img->dep[i] = load_file(p);
++		if (!img->dep[i]) die("%s: cannot load %s", img->path, p);
++	} else {
++		if (!is_system(n))
+ 			LOG("%s: dependency %s not found\n", img->path, n);
+-			img->depsys[i] = 1;
++		img->depsys[i] = 1;
++	}
++}
++
++static void load_deps(struct image *img)
++{
++	int early = -1;
++	if (cider_import_layout && img == main_image) {
++		// libntdll and libwine use flat, lazy imports from this sibling of
++		// theirs. mac32 binds eagerly, so map the provider first.
++		const char port[] = "@executable_path/../Frameworks/libwine_port.dylib";
++		for (int i = 0; i < img->ndeps; i++) {
++			if (strcmp(img->depname[i], port)) continue;
++			early = i;
++			load_dependency(img, i);
++			break;
+ 		}
+ 	}
++	for (int i = 0; i < img->ndeps; i++)
++		if (i != early) load_dependency(img, i);
+ }
+ 
+ static uint8_t *read_slice(const char *path, size_t *len)
+@@ -582,9 +598,17 @@ static uint8_t *read_slice(const char *path, size_t *len)
+ 
+ // Some fixed-address executables reserve the null region under a custom
+ // segment name. Leave an unbacked, inaccessible leading range unmapped.
++void macho_cider_import_layout(void)
++{
++	cider_import_layout = 1;
++}
++
+ static int null_reservation(const struct segment_command *segment)
+ {
+-	return segment->vmaddr == 0 && segment->filesize == 0 && segment->initprot == VM_PROT_NONE;
++	if (segment->vmaddr || segment->filesize) return 0;
++	if (segment->initprot == VM_PROT_NONE) return 1;
++	return cider_import_layout && !strcmp(segment->segname, "WINE") &&
++		segment->vmsize == 0x70000000u;
+ }
+ 
+ static struct image *load_file(const char *path)
+@@ -650,6 +674,17 @@ static struct image *load_file(const char *path)
+ 
+ 	uint32_t span = img->hi - img->lo;
+ 	if (img->mh->filetype == MH_EXECUTE && !(img->mh->flags & MH_PIE)) {
++		const char *diagnostic = getenv("MAC32_CIDER_IMPORT_DIAGNOSTIC");
++		if (cider_import_layout && diagnostic && !strcmp(diagnostic, "run")) {
++			for (int i = 0; i < img->nseg; i++) {
++				struct segment_command *sg = img->seg[i];
++				if (null_reservation(sg) && sg->initprot == (VM_PROT_READ | VM_PROT_WRITE)) {
++					low_commit(LOW_START, sg->vmsize - LOW_START, PROT_READ | PROT_WRITE);
++					LOG("Cider layout diagnostic: mapped WINE from %#x to %#x with null guard intact\n",
++					    LOW_START, sg->vmsize);
++				}
++			}
++		}
+ 		low_commit(img->lo, span, PROT_READ | PROT_WRITE);
+ 		img->slide = 0;
+ 		low_exe_placed(img->hi);
+diff --git a/src/main.c b/src/main.c
+index 9c3f403..f7c0ea8 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -92,12 +92,17 @@ static int tier0_test(const char *path)
+ 	return 0;
+ }
+ 
+-// Foo.app -> Foo.app/Contents/MacOS/<CFBundleExecutable>
+-static int bundle_executable(const char *path, char *out, size_t n)
++// Foo.app -> Foo.app/Contents/MacOS/<selected executable>
++static int bundle_executable(const char *path, const char *entry, char *out, size_t n)
+ {
+ 	size_t l = strlen(path);
+ 	while (l && path[l - 1] == '/') l--;
+ 	if (l < 4 || strncmp(path + l - 4, ".app", 4)) return 0;
++	if (entry) {
++		int length = snprintf(out, n, "%.*s/Contents/MacOS/%s", (int)l, path, entry);
++		if (length < 0 || (size_t)length >= n) die("game bundle path is too long");
++		return 1;
++	}
+ 	char plist[PATH_MAX];
+ 	snprintf(plist, sizeof plist, "%.*s/Contents/Info.plist", (int)l, path);
+ 	CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)plist, (CFIndex)strlen(plist), false);
+@@ -170,10 +175,11 @@ int main(int argc, char **argv)
+ {
+ 	int i = 1;
+ 	int borderlands_game = 0;
+-	const char *t0 = NULL, *deps = NULL, *selftest = NULL;
++	const char *t0 = NULL, *deps = NULL, *selftest = NULL, *bundle_entry = NULL;
+ 	for (; i < argc && argv[i][0] == '-'; i++) {
+ 		if (!strcmp(argv[i], "-v")) verbose = 1;
+ 		else if (!strcmp(argv[i], "--borderlands-game")) borderlands_game = 1;
++		else if (!strcmp(argv[i], "--bundle-executable") && i + 1 < argc) bundle_entry = argv[++i];
+ 		else if (!strcmp(argv[i], "-t")) trace_calls = 1;
+ 		else if (!strcmp(argv[i], "-L") && i + 1 < argc) macho_add_search_dir(argv[++i]);
+ 		else if (!strcmp(argv[i], "--tier0-test") && i + 1 < argc) t0 = argv[++i];
+@@ -184,12 +190,27 @@ int main(int argc, char **argv)
+ 	}
+ 	// Finder starts apps with no arguments (older macOS added -psn_...): pick one
+ 	if (i < argc && !strncmp(argv[i], "-psn_", 5)) i++;
++	if (bundle_entry) {
++		if (!*bundle_entry || strchr(bundle_entry, '/') ||
++		    !strcmp(bundle_entry, ".") || !strcmp(bundle_entry, ".."))
++			die("--bundle-executable requires a filename inside Contents/MacOS");
++		if (i >= argc || borderlands_game || t0 || deps || selftest)
++			die("--bundle-executable requires an app bundle in launch mode");
++	}
+ 	if (i >= argc && !t0 && !deps && !selftest) {
+ 		extern void launcher_main(void);
+ 		launcher_main();	// returns only if nothing was chosen
+ 		return 0;
+ 	}
+ 	low_init();
++	const char *cider_diagnostic = getenv("MAC32_CIDER_IMPORT_DIAGNOSTIC");
++	if (cider_diagnostic && (!strcmp(cider_diagnostic, "run") ||
++	    (deps && !strcmp(cider_diagnostic, "1")))) {
++		extern void low_cider_import_layout(void);
++		extern void macho_cider_import_layout(void);
++		low_cider_import_layout();
++		macho_cider_import_layout();
++	}
+ 	cpu_init();
+ 	thunks_init();
+ 	load_runtime();
+@@ -261,11 +282,17 @@ int main(int argc, char **argv)
+ 	// Frameworks folder, and make it the guest's main bundle
+ 	static char exe[PATH_MAX];
+ 	int dirt3 = 0;
+-	if (bundle_executable(argv[i], exe, sizeof exe)) {
++	if (bundle_executable(argv[i], bundle_entry, exe, sizeof exe)) {
+ 		set_guest_bundle(argv[i]);
+ 		extern void *guest_main_cfbundle(void);
+ 		CFBundleRef bundle = guest_main_cfbundle();
+ 		CFStringRef identifier = bundle ? CFBundleGetIdentifier(bundle) : NULL;
++		if (cider_diagnostic && !strcmp(cider_diagnostic, "run") &&
++		    bundle_entry && !strcmp(bundle_entry, "cider") && identifier &&
++		    CFEqual(identifier, CFSTR("com.transgaming.gta3"))) {
++			extern void prepare_cider_server(const char *bundle);
++			prepare_cider_server(argv[i]);
++		}
+ 		if (borderlands_game) {
+ 			if (!identifier || !CFEqual(identifier, CFSTR("com.aspyr.borderlandspresequel.steam")))
+ 				die("--borderlands-game requires the original Steam Mac bundle");
+@@ -283,7 +310,8 @@ int main(int argc, char **argv)
+ 			}
+ 		}
+ 		argv[i] = exe;
+-	} else if (borderlands_game) die("--borderlands-game requires an app bundle");
++	} else if (bundle_entry) die("--bundle-executable requires an app bundle");
++	else if (borderlands_game) die("--borderlands-game requires an app bundle");
+ 	char dir[PATH_MAX];
+ 	snprintf(dir, sizeof dir, "%s", argv[i]);
+ 	char *slash = strrchr(dir, '/');
+diff --git a/src/patches.c b/src/patches.c
+index 9eceb6c..bf1194d 100644
+--- a/src/patches.c
++++ b/src/patches.c
+@@ -9,6 +9,7 @@ extern const struct guest_patch patch_source2024_vguimatsurface, patch_css2024_l
+ extern const struct guest_patch patch_dirt3_2015_version;
+ extern const struct guest_patch patch_grid2_version, patch_cmr_mono_gc;
+ extern const struct guest_patch patch_showdown_eon;
++extern const struct guest_patch patch_gta3_cider_options;
+ static const struct guest_patch *const all[] = {
+ 	&patch_source2024_vguimatsurface,
+ 	&patch_css2024_launcher,
+@@ -16,6 +17,7 @@ static const struct guest_patch *const all[] = {
+ 	&patch_grid2_version,
+ 	&patch_cmr_mono_gc,
+ 	&patch_showdown_eon,
++	&patch_gta3_cider_options,
+ };
+ 
+ int patch_jump(struct image *img, const char *fn, struct hfn *h)

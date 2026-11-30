@@ -1,0 +1,41 @@
+diff --git a/src/apple.m b/src/apple.m
+--- a/src/apple.m
++++ b/src/apple.m
+@@ -99,6 +99,28 @@
+ 	return TransformProcessType(p, t);
+ }
+ static int w_SetSystemUIMode(uint32_t m, uint32_t o) { return SetSystemUIMode(m, o); }
++
++static OSStatus w_SetApplicationDockTileImage(CGImageRef image)
++{
++	if (!image) return paramErr;
++	void (^set)(void) = ^{
++		NSImage *icon = [[NSImage alloc] initWithCGImage:image size:NSZeroSize];
++		[NSApp setApplicationIconImage:icon];
++		[icon release];
++	};
++	if (NSThread.isMainThread) set();
++	else dispatch_sync(dispatch_get_main_queue(), set);
++	return noErr;
++}
++
++static OSStatus w_RestoreApplicationDockTileImage(void)
++{
++	void (^restore)(void) = ^{ [NSApp setApplicationIconImage:nil]; };
++	if (NSThread.isMainThread) restore();
++	else dispatch_sync(dispatch_get_main_queue(), restore);
++	return noErr;
++}
++
+ // The launcher's mouseDown:/mouseUp: read the buttons here instead of from
+ // the event. Carbon defined it as the state as of the event being handled, so
+ // derive it from NSApp's current event (bit 0 left, 1 right, 2+ others), and
+@@ -1199,6 +1221,8 @@
+ 	G("_CPSEnableForegroundOperation", w_CPSEnableForegroundOperation, "i:p"),
+ 	G("_CPSSetFrontProcess", w_CPSSetFrontProcess, "i:p"),
+ 	G("_SetSystemUIMode", w_SetSystemUIMode, "i:uu"),
++	G("_SetApplicationDockTileImage", w_SetApplicationDockTileImage, "i:o"),
++	G("_RestoreApplicationDockTileImage", w_RestoreApplicationDockTileImage, "i:"),
+ 	// CGL
+ 	G("_IOPMAssertionCreateWithName", IOPMAssertionCreateWithName, "i:ouop"),
+ 	R("_CGLChoosePixelFormat", t_CGLChoosePixelFormat),

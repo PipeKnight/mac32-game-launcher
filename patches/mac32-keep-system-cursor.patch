@@ -1,0 +1,114 @@
+diff --git a/src/apple.m b/src/apple.m
+--- a/src/apple.m
++++ b/src/apple.m
+@@ -132,24 +132,36 @@
+ static int w_CGDisplayIsActive(uint32_t d) { return CGDisplayIsActive(d) ? 1 : 0; }
+ 
+ extern int dirt3_version_patch_active(void);
+-CGError dirt3_hide_cursor(CGDirectDisplayID display)
++
++bool mac32_keep_system_cursor(void)
+ {
+-    return dirt3_version_patch_active() ? kCGErrorSuccess : CGDisplayHideCursor(display);
++    const char *setting = getenv("MAC32_KEEP_SYSTEM_CURSOR");
++    return setting && !strcmp(setting, "1");
+ }
+ 
+-CGError dirt3_show_cursor(CGDirectDisplayID display)
++bool mac32_preserve_cg_cursor(void)
+ {
+-    return dirt3_version_patch_active() ? kCGErrorSuccess : CGDisplayShowCursor(display);
++    return dirt3_version_patch_active() || mac32_keep_system_cursor();
++}
++
++CGError mac32_hide_cursor(CGDirectDisplayID display)
++{
++    return mac32_preserve_cg_cursor() ? kCGErrorSuccess : CGDisplayHideCursor(display);
+ }
+ 
++CGError mac32_show_cursor(CGDirectDisplayID display)
++{
++    return mac32_preserve_cg_cursor() ? kCGErrorSuccess : CGDisplayShowCursor(display);
++}
++
+ static int w_CGWarpMouseCursorPosition(float x, float y)
+ {
+-    return dirt3_version_patch_active() ? kCGErrorSuccess : CGWarpMouseCursorPosition(CGPointMake(x, y));
++    return mac32_preserve_cg_cursor() ? kCGErrorSuccess : CGWarpMouseCursorPosition(CGPointMake(x, y));
+ }
+ 
+ static CGError w_CGAssociateMouseAndMouseCursorPosition(boolean_t connected)
+ {
+-    if (!connected && dirt3_version_patch_active()) return kCGErrorSuccess;
++    if (!connected && mac32_preserve_cg_cursor()) return kCGErrorSuccess;
+     return CGAssociateMouseAndMouseCursorPosition(connected);
+ }
+ 
+@@ -1141,8 +1153,8 @@
+ 	G("_CGDisplayModeGetIODisplayModeID", w_CGDisplayModeGetIODisplayModeID, "u:o"),
+ 	G("_CGDisplayModeRelease", CFRelease, "v:o"),
+ 	G("_CGDisplayModeRetain", CFRetain, "o:o"),
+-	G("_CGDisplayHideCursor", dirt3_hide_cursor, "i:u"),
+-	G("_CGDisplayShowCursor", dirt3_show_cursor, "i:u"),
++	G("_CGDisplayHideCursor", mac32_hide_cursor, "i:u"),
++	G("_CGDisplayShowCursor", mac32_show_cursor, "i:u"),
+ 	G("_CGCursorIsVisible", w_CGCursorIsVisible, "i:"),
+ 	G("_CGWarpMouseCursorPosition", w_CGWarpMouseCursorPosition, "i:ff"),
+ 	G("_CGAssociateMouseAndMouseCursorPosition", w_CGAssociateMouseAndMouseCursorPosition, "i:i"),
+diff --git a/src/apple2.m b/src/apple2.m
+--- a/src/apple2.m
++++ b/src/apple2.m
+@@ -212,11 +212,11 @@
+ 	(void)m;
+ 	return CFStringCreateCopy(NULL, CFSTR(IO32BitDirectPixels));	// what every mode reported on 32-bit macOS
+ }
+-extern int dirt3_version_patch_active(void);
++extern bool mac32_preserve_cg_cursor(void);
+ 
+ static void t_CGDisplayMoveCursorToPoint(uint32_t *args, struct hres *r)
+ {
+-	RET(dirt3_version_patch_active() ? kCGErrorSuccess :
++	RET(mac32_preserve_cg_cursor() ? kCGErrorSuccess :
+ 		CGDisplayMoveCursorToPoint(A(0), CGPointMake(F32(A(1)), F32(A(2)))));
+ }
+ static void t_CGDisplayScreenSize(uint32_t *args, struct hres *r)
+diff --git a/src/libc3.c b/src/libc3.c
+--- a/src/libc3.c
++++ b/src/libc3.c
+@@ -494,11 +494,11 @@
+ static void t_MPDeleteCriticalRegion(uint32_t *args, struct hres *r) { pthread_mutex_destroy(hobj_unwrap(A(0))); RET(0); }
+ static void t_MPEnterCriticalRegion(uint32_t *args, struct hres *r) { pthread_mutex_lock(hobj_unwrap(A(0))); RET(0); }
+ static void t_MPExitCriticalRegion(uint32_t *args, struct hres *r) { pthread_mutex_unlock(hobj_unwrap(A(0))); RET(0); }
+-extern CGError dirt3_hide_cursor(CGDirectDisplayID display);
+-extern CGError dirt3_show_cursor(CGDirectDisplayID display);
++extern CGError mac32_hide_cursor(CGDirectDisplayID display);
++extern CGError mac32_show_cursor(CGDirectDisplayID display);
+ 
+-static void t_HideCursor(uint32_t *args, struct hres *r) { (void)args; (void)r; dirt3_hide_cursor(0); }
+-static void t_ShowCursor(uint32_t *args, struct hres *r) { (void)args; (void)r; dirt3_show_cursor(0); }
++static void t_HideCursor(uint32_t *args, struct hres *r) { (void)args; (void)r; mac32_hide_cursor(0); }
++static void t_ShowCursor(uint32_t *args, struct hres *r) { (void)args; (void)r; mac32_show_cursor(0); }
+ static void t_cfm_fail(uint32_t *args, struct hres *r) { (void)args; RET(-2804); }	// cfragNoLibraryErr
+ static void t_snd_fail(uint32_t *args, struct hres *r) { (void)args; RET(-201); }	// notEnoughHardwareErr
+ // Time Manager (Bink's timer). TMTask is 2-byte packed: qLink@0 qType@4
+diff --git a/src/objc.m b/src/objc.m
+--- a/src/objc.m
++++ b/src/objc.m
+@@ -971,6 +971,7 @@
+ }
+ 
+ extern int dirt3_version_patch_active(void);
++extern bool mac32_keep_system_cursor(void);
+ extern int dirt3_set_serializing_web_display(int active);
+ 
+ static bool borderlands_https_request(id target, const uint32_t *args, struct hres *r)
+@@ -1078,6 +1079,9 @@
+ 	// metaclass) whose implementation to use; call_host picks class or
+ 	// instance methods from the target.
+ 	id target = objc_unwrap(self);
++	if (target == [NSCursor class] && mac32_keep_system_cursor() &&
++	    (!strcmp(sel, "hide") || !strcmp(sel, "unhide") || !strcmp(sel, "setHiddenUntilMouseMoves:")))
++		return;
+ 	Class super_cls = nil;
+ 	if (supcls) {
+ 		if (gc) super_cls = host_base(gc);

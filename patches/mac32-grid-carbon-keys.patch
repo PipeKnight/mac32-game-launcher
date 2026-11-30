@@ -1,0 +1,80 @@
+diff --git a/src/carbon_windows.m b/src/carbon_windows.m
+--- a/src/carbon_windows.m
++++ b/src/carbon_windows.m
+@@ -441,7 +441,38 @@
+ {
+ 	WindowRef native = native_nib_window(handle);
+ 	if (native) return GetWindowEventTarget(native);
+ 	return carbon_target(cocoa_window(handle));
+ }
+ 
++OSStatus mac32_grid_dispatch_key(EventRef event)
++{
++	if (NSApp.modalWindow) return eventNotHandledErr;
++	UInt32 modifiers = 0;
++	if (GetEventParameter(event, kEventParamKeyModifiers, typeUInt32, NULL,
++	    sizeof modifiers, NULL, &modifiers) != noErr || (modifiers & cmdKey))
++		return eventNotHandledErr;
++
++	// The native Carbon queue can consume activation events before AppKit
++	// updates its activation state. Use the actual front process here.
++	ProcessSerialNumber front, current;
++	Boolean is_front = false;
++	if (GetFrontProcess(&front) != noErr || GetCurrentProcess(&current) != noErr ||
++	    SameProcess(&front, &current, &is_front) != noErr || !is_front)
++		return eventNotHandledErr;
++
++	NSWindow *window = active_nonfloating_window();
++	if (!window) {
++		for (NSWindow *candidate in NSApp.orderedWindows) {
++			if (candidate.visible && [candidate.title isEqualToString:@"GRID"]) {
++				window = candidate;
++				break;
++			}
++		}
++	}
++	if (![window isKindOfClass:[Mac32CarbonWindow class]] || !window.visible ||
++	    ![window.title isEqualToString:@"GRID"]) return eventNotHandledErr;
++	EventTargetRef target = w_GetWindowEventTarget(window);
++	return target ? SendEventToEventTarget(event, target) : eventNotHandledErr;
++}
++
+ static EventTargetRef w_GetControlEventTarget(id control)
+diff --git a/src/legacy.m b/src/legacy.m
+--- a/src/legacy.m
++++ b/src/legacy.m
+@@ -1750,6 +1750,26 @@
+ 
+ static int w_RemoveEventHandler(EventHandlerRef h) { return RemoveEventHandler(h); }
+ static int w_CallNextEventHandler(EventHandlerCallRef c, EventRef e) { return CallNextEventHandler(c, e); }
++
++static OSStatus w_SendEventToEventTarget(EventRef event, EventTargetRef target)
++{
++	OSStatus result = SendEventToEventTarget(event, target);
++	if (result != eventNotHandledErr || !event || ![NSThread isMainThread]) return result;
++	const char *enabled = getenv("MAC32_GRID_COMPAT_INPUT");
++	if (!enabled || strcmp(enabled, "1") || target != GetEventDispatcherTarget() ||
++	    GetEventClass(event) != kEventClassKeyboard) return result;
++
++	switch (GetEventKind(event)) {
++	case kEventRawKeyDown:
++	case kEventRawKeyRepeat:
++	case kEventRawKeyUp:
++	case kEventRawKeyModifiersChanged: {
++		extern OSStatus mac32_grid_dispatch_key(EventRef);
++		return mac32_grid_dispatch_key(event);
++	}
++	default: return result;
++	}
++}
+ // (event, name, desiredType, *actualType, bufferSize, *actualSize (ByteCount), data)
+ static int event_parameter_is_object(EventParamType type)
+ {
+@@ -2943,6 +2963,6 @@
+ 	R("_InstallEventHandler", t_InstallEventHandler),
+ 	G("_InstallStandardEventHandler", w_InstallStandardEventHandler, "i:o"),
+ 	G("_GetEventDispatcherTarget", GetEventDispatcherTarget, "o:"),
+-	G("_SendEventToEventTarget", SendEventToEventTarget, "i:oo"),
++	G("_SendEventToEventTarget", w_SendEventToEventTarget, "i:oo"),
+ 	G("_GetApplicationEventTarget", w_GetApplicationEventTarget, "o:"), G("_GetMainEventQueue", w_GetMainEventQueue, "o:"),
+ 	R("_HIObjectCreate", t_HIObjectCreate), R("_HIObjectRegisterSubclass", t_HIObjectRegisterSubclass),

@@ -1,0 +1,1331 @@
+diff --git a/src/carbon_windows.m b/src/carbon_windows.m
+index 67fb471..0681aef 100644
+--- a/src/carbon_windows.m
++++ b/src/carbon_windows.m
+@@ -9,6 +9,8 @@
+ // HIToolbox still exports these for x86_64 even though the SDK hides the declarations.
+ extern OSStatus GetWindowBounds(WindowRef, WindowRegionCode, Rect *);
+ extern OSStatus SetWindowBounds(WindowRef, WindowRegionCode, const Rect *);
++extern void MoveWindow(WindowRef, short, short, Boolean);
++extern void SizeWindow(WindowRef, short, short, Boolean);
+ extern EventTargetRef GetWindowEventTarget(WindowRef);
+ extern OSStatus CopyWindowTitleAsCFString(WindowRef, CFStringRef *);
+ extern OSStatus SetWindowTitleWithCFString(WindowRef, CFStringRef);
+@@ -41,6 +43,12 @@ extern OSStatus HIViewSetNeedsDisplayInShape(HIViewRef, HIShapeRef, Boolean);
+ extern OSStatus HIScrollViewCreate(OptionBits, HIViewRef *);
+ extern OSStatus RunAppModalLoopForWindow(WindowRef);
+ extern OSStatus QuitAppModalLoopForWindow(WindowRef);
++extern g32 qd_window_port(g32 handle, NSView *view, Rect bounds);
++extern void qd_dispose_window_port(g32 handle);
++extern void qd_select_port(g32 handle);
++extern g32 qd_new_region(void);
++extern void qd_dispose_region(g32 region);
++extern void qd_set_region(g32 region, const Rect *bounds);
+ 
+ @interface Mac32CarbonWindow : NSWindow
+ @property uint32_t carbonClass;
+@@ -49,12 +57,22 @@ extern OSStatus QuitAppModalLoopForWindow(WindowRef);
+ // Carbon ownership is independent of AppKit's temporary references.
+ @property uint32_t carbonRetainCount;
+ @property(nonatomic, retain) NSButton *carbonCancelButton;
++@property g32 windowPort;
++@property g32 windowDef;
++@property BOOL windowDefRegions;
++@property Rect customContentBounds;
++@property BOOL carbonUnconstrainedFrame;
+ @end
+ 
+ @implementation Mac32CarbonWindow
+ - (BOOL)canBecomeKeyWindow { return YES; }
+ - (BOOL)canBecomeMainWindow { return YES; }
+ 
++- (NSRect)constrainFrameRect:(NSRect)frame toScreen:(NSScreen *)screen
++{
++	return self.carbonUnconstrainedFrame ? frame : [super constrainFrameRect:frame toScreen:screen];
++}
++
+ - (BOOL)performKeyEquivalent:(NSEvent *)event
+ {
+ 	NSButton *button = self.carbonCancelButton;
+@@ -929,6 +947,7 @@ static OSStatus create_carbon_window(uint32_t window_class, uint32_t mask,
+ 	window.carbonAttributes = mask;
+ 	window.carbonRetainCount = 1;
+ 	window.releasedWhenClosed = NO;
++	if (mask & kWindowNoShadowAttribute) window.hasShadow = NO;
+ 	const char *bridge = getenv("MAC32_GRID2_COMPAT_STARTUP");
+ 	if (bridge && !strcmp(bridge, "1")) install_carbon_key_monitor();
+ 	*out_window = window;
+@@ -945,34 +964,85 @@ static OSStatus w_HIWindowCreate(uint32_t window_class, const int32_t *attribute
+ 	return create_carbon_window(window_class, window_attribute_mask(attributes), &global, out_window);
+ }
+ 
+-static void t_CreateNewWindow(uint32_t *args, struct hres *r)
++static OSStatus create_window_from_rect(uint32_t window_class, uint32_t attributes,
++	const Rect *rect, Mac32CarbonWindow **result)
+ {
+-	if (!A(3)) { RET(paramErr); return; }
+-	g32 *out = G2H(A(3));
+-	if (!A(2)) { *out = 0; RET(paramErr); return; }
+ 	// Carbon Rect uses signed edges, in top/left/bottom/right order.
+ 	_Static_assert(sizeof(Rect) == 8, "Carbon Rect must have four 16-bit edges");
+-	Rect rect;
+-	memcpy(&rect, G2H(A(2)), sizeof rect);
+ 	const struct hi_rect32 bounds = {
+-		rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
++		rect->left, rect->top, rect->right - rect->left, rect->bottom - rect->top,
+ 	};
+-	const uint32_t window_class = A(0), attributes = A(1);
+ 	__block void *window = NULL;
+ 	__block OSStatus status;
+ 	void (^create)(void) = ^{
+-		void *result = NULL;
+-		status = create_carbon_window(window_class, attributes, &bounds, &result);
+-		window = result;
++		status = create_carbon_window(window_class, attributes, &bounds, &window);
+ 	};
+ 	if (NSThread.isMainThread) create();
+ 	else dispatch_sync(dispatch_get_main_queue(), create);
++	*result = window;
++	return status;
++}
++
++static void t_CreateNewWindow(uint32_t *args, struct hres *r)
++{
++	if (!A(3)) { RET(paramErr); return; }
++	g32 *out = G2H(A(3));
++	if (!A(2)) { *out = 0; RET(paramErr); return; }
++	Rect rect;
++	memcpy(&rect, G2H(A(2)), sizeof rect);
++	Mac32CarbonWindow *window = nil;
++	OSStatus status = create_window_from_rect(A(0), A(1), &rect, &window);
+ 	*out = status == noErr ? hobj_wrap(window) : 0;
+ 	LOG("Carbon: CreateNewWindow class %u attributes %#x Rect {%d,%d,%d,%d} -> %d\n",
+-	    window_class, attributes, rect.top, rect.left, rect.bottom, rect.right, (int)status);
++	    A(0), A(1), rect.top, rect.left, rect.bottom, rect.right, (int)status);
+ 	RET(status);
+ }
+ 
++static void w_DisposeWindow(void *handle);
++
++static int32_t call_window_def(Mac32CarbonWindow *window, uint16_t message, g32 data)
++{
++	return (int32_t)gcall(window.windowDef, 4, 0u, hobj_wrap(window), (uint32_t)message, data);
++}
++
++static void t_CreateCustomWindow(uint32_t *args, struct hres *r)
++{
++	if (!A(4)) { RET(paramErr); return; }
++	g32 *out = G2H(A(4));
++	*out = 0;
++	if (!A(0) || !A(3)) { RET(paramErr); return; }
++	struct { uint32_t type; g32 callback; } definition;
++	memcpy(&definition, G2H(A(0)), sizeof definition);
++	if (definition.type != 0) { RET(unimpErr); return; } // kWindowDefProcPtr
++	if (!definition.callback) { RET(paramErr); return; }
++	Rect content;
++	memcpy(&content, G2H(A(3)), sizeof content);
++	Mac32CarbonWindow *window = nil;
++	OSStatus status = create_window_from_rect(A(1), A(2), &content, &window);
++	if (status != noErr) { RET(status); return; }
++	window.customContentBounds = content;
++	window.windowDef = definition.callback;
++	status = call_window_def(window, kWindowMsgInitialize, 0);
++	if (status != noErr) {
++		w_DisposeWindow(window);
++		RET(status);
++		return;
++	}
++	g32 features = gcalloc(1, sizeof(uint32_t));
++	int32_t acknowledged = call_window_def(window, kWindowMsgGetFeatures, features);
++	window.windowDefRegions = acknowledged == 1;
++	uint32_t mask;
++	memcpy(&mask, G2H(features), sizeof mask);
++	gfree(features);
++	if (window.windowDefRegions && (mask & kWindowIsOpaque)) {
++		void (^opaque)(void) = ^{ window.opaque = YES; };
++		if (NSThread.isMainThread) opaque();
++		else dispatch_sync(dispatch_get_main_queue(), opaque);
++	}
++	*out = hobj_wrap(window);
++	RET(noErr);
++}
++
+ static OSStatus w_HIWindowGetBounds(void *handle, uint32_t region, uint32_t space,
+ 	struct hi_rect32 *bounds)
+ {
+@@ -994,21 +1064,98 @@ static OSStatus w_HIWindowGetBounds(void *handle, uint32_t region, uint32_t spac
+ 	return noErr;
+ }
+ 
+-static OSStatus w_GetWindowBounds(void *handle, uint32_t region, Rect *out_bounds)
++static OSStatus raw_window_bounds(void *handle, uint32_t region, Rect *out_bounds)
+ {
+ 	if (!out_bounds) return paramErr;
+ 	WindowRef native = native_nib_window(handle);
+ 	if (native) return GetWindowBounds(native, region, out_bounds);
++	Mac32CarbonWindow *window = (Mac32CarbonWindow *)cocoa_window(handle);
++	if (region == kWindowContentRgn && [window isKindOfClass:[Mac32CarbonWindow class]] &&
++	    window.windowDef) {
++		*out_bounds = window.customContentBounds;
++		return noErr;
++	}
+ 	struct hi_rect32 bounds;
+ 	OSStatus status = w_HIWindowGetBounds(handle, region, kHICoordSpace72DPIGlobal, &bounds);
+-	if (status == noErr) {
++	if (status == noErr)
+ 		*out_bounds = (Rect){bounds.y, bounds.x, bounds.y + bounds.height, bounds.x + bounds.width};
++	return status;
++}
++
++static OSStatus w_GetWindowRegion(void *handle, uint32_t region, g32 out_region)
++{
++	if (!out_region || region > UINT16_MAX) return paramErr;
++	Mac32CarbonWindow *window = (Mac32CarbonWindow *)cocoa_window(handle);
++	if ([window isKindOfClass:[Mac32CarbonWindow class]] && window.windowDefRegions) {
++		// i386 GetWindowRegionRec contains a 32-bit handle and a 16-bit code.
++		const struct __attribute__((packed)) { g32 region; uint16_t code; } request = {out_region, region};
++		g32 record = gmalloc(sizeof request);
++		memcpy(G2H(record), &request, sizeof request);
++		OSStatus status = call_window_def(window, kWindowMsgGetRegion, record);
++		gfree(record);
++		return status;
++	}
++	Rect bounds = {0};
++	if (region != kWindowStructureRgn && region != kWindowContentRgn && region != kWindowOpaqueRgn)
++		return errWindowRegionCodeInvalid;
++	OSStatus status = raw_window_bounds(handle,
++		region == kWindowStructureRgn ? kWindowStructureRgn : kWindowContentRgn, &bounds);
++	if (status == noErr) qd_set_region(out_region, &bounds);
++	return status;
++}
++
++static OSStatus w_GetWindowBounds(void *handle, uint32_t region, Rect *out_bounds)
++{
++	if (!out_bounds) return paramErr;
++	Mac32CarbonWindow *window = (Mac32CarbonWindow *)cocoa_window(handle);
++	OSStatus status;
++	if ([window isKindOfClass:[Mac32CarbonWindow class]] && window.windowDefRegions) {
++		g32 shape = qd_new_region();
++		status = w_GetWindowRegion(handle, region, shape);
++		if (status == noErr) qd_copy_region_bounds(shape, out_bounds);
++		qd_dispose_region(shape);
++	} else status = raw_window_bounds(handle, region, out_bounds);
++	if (status == noErr) {
+ 		LOG("Carbon: GetWindowBounds region %u = {%d,%d,%d,%d}\n",
+ 		    region, out_bounds->top, out_bounds->left, out_bounds->bottom, out_bounds->right);
+ 	}
+ 	return status;
+ }
+ 
++static Rect *w_GetWindowPortBounds(void *handle, Rect *bounds)
++{
++	if (!bounds) return NULL;
++	__block Rect content;
++	__block OSStatus status;
++	void (^read_bounds)(void) = ^{ status = raw_window_bounds(handle, kWindowContentRgn, &content); };
++	if (NSThread.isMainThread) read_bounds();
++	else dispatch_sync(dispatch_get_main_queue(), read_bounds);
++	if (status != noErr) return NULL;
++	*bounds = (Rect){0, 0, content.bottom - content.top, content.right - content.left};
++	return bounds;
++}
++
++static void w_SetPortWindowPort(void *handle)
++{
++	__block g32 port = 0;
++	void (^select)(void) = ^{
++		Mac32CarbonWindow *window = (Mac32CarbonWindow *)cocoa_window(handle);
++		Rect content;
++		if ([window isKindOfClass:[Mac32CarbonWindow class]] &&
++		    raw_window_bounds(window, kWindowContentRgn, &content) == noErr)
++			window.windowPort = port = qd_window_port(window.windowPort, window.contentView, content);
++	};
++	if (NSThread.isMainThread) select();
++	else dispatch_sync(dispatch_get_main_queue(), select);
++	if (port) qd_select_port(port);
++}
++
++static void update_window_port_bounds(Mac32CarbonWindow *window, Rect bounds)
++{
++	window.customContentBounds = bounds;
++	if (window.windowPort) qd_window_port(window.windowPort, window.contentView, bounds);
++}
++
+ static OSStatus w_HIWindowSetBounds(void *handle, uint32_t region, uint32_t space,
+ 	const struct hi_rect32 *bounds)
+ {
+@@ -1018,6 +1165,15 @@ static OSStatus w_HIWindowSetBounds(void *handle, uint32_t region, uint32_t spac
+ 	NSRect rect = screen_rect(convert_screen_rect(*bounds, space, kHICoordSpace72DPIGlobal));
+ 	if (region != kWindowStructureRgn) rect = [window frameRectForContentRect:rect];
+ 	[window setFrame:rect display:YES];
++	if ([window isKindOfClass:[Mac32CarbonWindow class]]) {
++		Mac32CarbonWindow *carbon = (Mac32CarbonWindow *)window;
++		struct hi_rect32 content;
++		if ((carbon.windowDef || carbon.windowPort) &&
++		    w_HIWindowGetBounds(window, kWindowContentRgn, kHICoordSpace72DPIGlobal, &content) == noErr) {
++			update_window_port_bounds(carbon, (Rect){content.y, content.x,
++				content.y + content.height, content.x + content.width});
++		}
++	}
+ 	return noErr;
+ }
+ 
+@@ -1064,9 +1220,9 @@ static OSStatus w_SetWindowBounds(void *handle, uint32_t region, const Rect *bou
+ 		struct hi_rect32 frame = {requested.left, requested.top,
+ 			requested.right - requested.left, requested.bottom - requested.top};
+ 		Rect before, after;
+-		w_GetWindowBounds(window, kWindowContentRgn, &before);
++		raw_window_bounds(window, kWindowContentRgn, &before);
+ 		status = w_HIWindowSetBounds(window, region, kHICoordSpace72DPIGlobal, &frame);
+-		if (status == noErr && w_GetWindowBounds(window, kWindowContentRgn, &after) == noErr)
++		if (status == noErr && raw_window_bounds(window, kWindowContentRgn, &after) == noErr)
+ 			send_window_bounds_changed(window, &before, &after);
+ 	};
+ 	if (NSThread.isMainThread) resize();
+@@ -1074,6 +1230,86 @@ static OSStatus w_SetWindowBounds(void *handle, uint32_t region, const Rect *bou
+ 	return status;
+ }
+ 
++static void w_MoveWindow(void *handle, int32_t horizontal, int32_t vertical, Boolean front)
++{
++	short left = (int16_t)horizontal, top = (int16_t)vertical;
++	void (^move)(void) = ^{
++		WindowRef native = native_nib_window(handle);
++		if (native) {
++			MoveWindow(native, left, top, front);
++			return;
++		}
++		NSWindow *window = cocoa_window(handle);
++		Rect before, after;
++		if (!window || raw_window_bounds(window, kWindowContentRgn, &before) != noErr) return;
++		int width = before.right - before.left, height = before.bottom - before.top;
++		if (width < 0 || height < 0 || left + width > INT16_MAX || top + height > INT16_MAX) return;
++
++		// The legacy coordinates place the content corner, below any title bar.
++		NSRect content = [window contentRectForFrameRect:window.frame];
++		const struct hi_rect32 requested = {left, top, NSWidth(content), NSHeight(content)};
++		NSRect target = [window frameRectForContentRect:screen_rect(requested)];
++		Mac32CarbonWindow *carbon = [window isKindOfClass:[Mac32CarbonWindow class]]
++			? (Mac32CarbonWindow *)window : nil;
++		// Native MoveWindow permits explicit placement under the menu bar.
++		BOOL wasUnconstrained = carbon.carbonUnconstrainedFrame;
++		carbon.carbonUnconstrainedFrame = YES;
++		[window setFrameOrigin:target.origin];
++		if (front && window.visible) [window makeKeyAndOrderFront:nil];
++		carbon.carbonUnconstrainedFrame = wasUnconstrained;
++		if (carbon.windowDef) after = (Rect){top, left, top + height, left + width};
++		else if (raw_window_bounds(window, kWindowContentRgn, &after) != noErr) return;
++		if (carbon) update_window_port_bounds(carbon, after);
++		LOG("Carbon: MoveWindow to {%d,%d} front %u, content {%d,%d,%d,%d}\n",
++		    left, top, (unsigned)front, after.top, after.left, after.bottom, after.right);
++		send_window_bounds_changed(window, &before, &after);
++	};
++	if (NSThread.isMainThread) move();
++	else dispatch_sync(dispatch_get_main_queue(), move);
++}
++
++static void w_SizeWindow(void *handle, int32_t width_arg, int32_t height_arg, Boolean update)
++{
++	short width = (int16_t)width_arg, height = (int16_t)height_arg;
++	if (width < 0 || height < 0 || (!width && !height)) return;
++	void (^resize)(void) = ^{
++		WindowRef native = native_nib_window(handle);
++		if (native) {
++			SizeWindow(native, width, height, update);
++			return;
++		}
++		NSWindow *window = cocoa_window(handle);
++		Rect before, after;
++		if (!window || raw_window_bounds(window, kWindowContentRgn, &before) != noErr ||
++		    before.left + width > INT16_MAX || before.top + height > INT16_MAX)
++			return;
++		int previous_width = before.right - before.left, previous_height = before.bottom - before.top;
++		if (width == previous_width && height == previous_height) return;
++
++		// AppKit uses a bottom-left origin. Anchor the top-left content edge
++		// even when MoveWindow has deliberately put the window under the menu bar.
++		NSRect content = [window contentRectForFrameRect:window.frame];
++		NSRect requested = NSMakeRect(NSMinX(content), NSMaxY(content) - height, width, height);
++		NSRect target = [window frameRectForContentRect:requested];
++		Mac32CarbonWindow *carbon = [window isKindOfClass:[Mac32CarbonWindow class]]
++			? (Mac32CarbonWindow *)window : nil;
++		BOOL wasUnconstrained = carbon.carbonUnconstrainedFrame;
++		carbon.carbonUnconstrainedFrame = YES;
++		[window setFrame:target display:NO];
++		carbon.carbonUnconstrainedFrame = wasUnconstrained;
++		if (carbon.windowDef) after = (Rect){before.top, before.left, before.top + height, before.left + width};
++		else if (raw_window_bounds(window, kWindowContentRgn, &after) != noErr) return;
++		if (carbon) update_window_port_bounds(carbon, after);
++		if (update && (after.right - after.left > previous_width || after.bottom - after.top > previous_height))
++			[window.contentView setNeedsDisplay:YES];
++		LOG("Carbon: SizeWindow %d x %d update %u, content {%d,%d,%d,%d}\n",
++		    width, height, (unsigned)update, after.top, after.left, after.bottom, after.right);
++		send_window_bounds_changed(window, &before, &after);
++	};
++	if (NSThread.isMainThread) resize();
++	else dispatch_sync(dispatch_get_main_queue(), resize);
++}
++
+ static OSStatus w_TransitionWindow(id handle, uint32_t effect, uint32_t action, const Rect *bounds)
+ {
+ 	if (action != kWindowResizeTransitionAction ||
+@@ -1300,9 +1536,19 @@ static void w_DisposeWindow(void *handle)
+ 		Mac32CarbonWindow *carbon = (Mac32CarbonWindow *)window;
+ 		if (!carbon.carbonRetainCount) return;
+ 		carbon.carbonRetainCount = 0;
++		if (carbon.windowDef) {
++			call_window_def(carbon, kWindowMsgCleanUp, 0);
++			carbon.windowDefRegions = NO;
++			carbon.windowDef = 0;
++		}
++		if (carbon.windowPort) qd_dispose_window_port(carbon.windowPort);
+ 	}
+-	[window close];
+-	if (carbon_window) [window release];
++	void (^close)(void) = ^{
++		[window close];
++		if (carbon_window) [window release];
++	};
++	if (NSThread.isMainThread) close();
++	else dispatch_sync(dispatch_get_main_queue(), close);
+ }
+ 
+ static OSStatus w_RetainWindow(id handle)
+@@ -3241,8 +3487,14 @@ static struct hfn carbon_windows_fns[] = {
+ 	G("_SetMenuBarFromNib", w_SetMenuBarFromNib, "i:oo"),
+ 	G("_HIWindowCreate", w_HIWindowCreate, "i:uppupO"),
+ 	R("_CreateNewWindow", t_CreateNewWindow),
++	R("_CreateCustomWindow", t_CreateCustomWindow),
+ 	G("_GetWindowBounds", w_GetWindowBounds, "i:oup"),
++	G("_GetWindowRegion", w_GetWindowRegion, "i:ouu"),
++	G("_GetWindowPortBounds", w_GetWindowPortBounds, "p:op"),
++	G("_SetPortWindowPort", w_SetPortWindowPort, "v:o"),
+ 	G("_SetWindowBounds", w_SetWindowBounds, "i:oup"),
++	G("_MoveWindow", w_MoveWindow, "v:oiiB"),
++	G("_SizeWindow", w_SizeWindow, "v:oiiB"),
+ 	G("_HIWindowGetBounds", w_HIWindowGetBounds, "i:ouup"),
+ 	G("_HIWindowSetBounds", w_HIWindowSetBounds, "i:ouup"),
+ 	G("_TransitionWindow", w_TransitionWindow, "i:ouup"),
+diff --git a/src/libc3.c b/src/libc3.c
+index 5d70c1c..ebd087d 100644
+--- a/src/libc3.c
++++ b/src/libc3.c
+@@ -810,8 +810,6 @@ static struct hfn libc3[] = {
+ 	R("_InstallTimeTask", t_InstallTimeTask), R("_InstallXTimeTask", t_InstallTimeTask),
+ 	R("_InsTime", t_InstallTimeTask), R("_InsXTime", t_InstallTimeTask),
+ 	R("_PrimeTime", t_PrimeTime), R("_RemoveTimeTask", t_RemoveTimeTask), R("_RmvTime", t_RemoveTimeTask),
+-	R("_GetWindowPortBounds", t_noop0),
+-	R("_LocalToGlobal", t_noop0),
+ 	R("_clearerr", t_clearerr), R("_tmpfile", t_tmpfile), R("_tmpnam", t_tmpnam), R("_freopen", t_freopen),
+ 	G("_clock", w_clock, "u:"), G("_difftime", w_difftime, "d:ii"), G("_finite", w_finite, "i:d"),
+ 	G("___isfinited", w_finite, "i:d"),
+diff --git a/src/quickdraw.m b/src/quickdraw.m
+index 52dfd89..05e29af 100644
+--- a/src/quickdraw.m
++++ b/src/quickdraw.m
+@@ -8,9 +8,8 @@
+ // window (SDL offsets into it past the title bar, as QuickDraw window ports
+ // worked). A flush copies the view's part of the buffer into its layer.
+ //
+-// Regions are kept as their bounding box only, and handles are a master
+-// pointer to a guest block: enough for the dirty-rectangle bookkeeping
+-// around the flush.
++// Regions use QuickDraw's compact rectangles or scanline inversion points
++// in guest memory behind a movable handle.
+ #import <AppKit/AppKit.h>
+ #import <Carbon/Carbon.h>
+ #import <QuartzCore/QuartzCore.h>
+@@ -25,6 +24,59 @@ static _Atomic int32_t qd_random_seed = 1;
+ static void w_SetQDGlobalsRandomSeed(int32_t seed) { qd_random_seed = seed; }
+ static int32_t w_GetQDGlobalsRandomSeed(void) { return qd_random_seed; }
+ 
++// QuickDraw Pattern is eight rows of one-bit pixels, with set bits in black.
++static void *w_GetQDGlobalsDarkGray(void *pattern)
++{
++	const uint8_t rows[] = {0x77, 0xdd, 0x77, 0xdd, 0x77, 0xdd, 0x77, 0xdd};
++	return pattern ? memcpy(pattern, rows, sizeof rows) : NULL;
++}
++
++static void *w_GetQDGlobalsBlack(void *pattern) { return pattern ? memset(pattern, 0xff, 8) : NULL; }
++static void *w_GetQDGlobalsWhite(void *pattern) { return pattern ? memset(pattern, 0x00, 8) : NULL; }
++
++enum { QD_CURSOR_SIZE = 16 };
++struct qd_cursor {
++	uint16_t data[QD_CURSOR_SIZE], mask[QD_CURSOR_SIZE];
++	Point hotspot;
++};
++_Static_assert(sizeof(struct qd_cursor) == 68, "i386 QuickDraw Cursor");
++
++static void w_SetCursor(const struct qd_cursor *source)
++{
++	if (!source) return;
++	struct qd_cursor cursor;
++	memcpy(&cursor, source, sizeof cursor);
++	void (^set)(void) = ^{
++		const int side = QD_CURSOR_SIZE;
++		NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
++			pixelsWide:side pixelsHigh:side bitsPerSample:8 samplesPerPixel:4
++			hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
++			bytesPerRow:side * 4 bitsPerPixel:32];
++		if (!rep) return;
++		uint8_t *pixel = rep.bitmapData;
++		for (int y = 0; y < side; y++) {
++			for (unsigned bit = 0x8000; bit; bit >>= 1, pixel += 4) {
++				bool ink = (cursor.data[y] & bit) != 0;
++				bool mask = (cursor.mask[y] & bit) != 0;
++				// AppKit cursors cannot invert the underlying screen pixel.
++				uint8_t value = mask ? (ink ? 0 : 255) : (ink ? 128 : 0);
++				pixel[0] = pixel[1] = pixel[2] = value;
++				pixel[3] = mask || ink ? 255 : 0;
++			}
++		}
++		NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(side, side)];
++		[image addRepresentation:rep];
++		NSCursor *native = [[NSCursor alloc] initWithImage:image
++			hotSpot:NSMakePoint(cursor.hotspot.h, cursor.hotspot.v)];
++		[native set];
++		[native release];
++		[image release];
++		[rep release];
++	};
++	if ([NSThread isMainThread]) set();
++	else dispatch_sync(dispatch_get_main_queue(), set);
++}
++
+ // ---- ports --------------------------------------------------------------------------------
+ // guest port record: +0 'qdpt', +4 master pointer (= PixMapHandle) -> +8 PixMap
+ enum { P_MAGIC = 0, P_MASTER = 4, P_PIXMAP = 8, P_SIZE = 64 };
+@@ -34,31 +86,108 @@ enum { P_MAGIC = 0, P_MASTER = 4, P_PIXMAP = 8, P_SIZE = 64 };
+ #define U32AT(a) (*(uint32_t *)G2H(a))
+ #define U16AT(a) (*(uint16_t *)G2H(a))
+ 
+-struct port { g32 g; NSView *view; g32 buf; int w, h, rb; struct port *next; };
++struct port {
++	g32 g;
++	NSView *view;
++	g32 buf;
++	g32 clip_region;
++	RGBColor foreground, background;
++	int w, h, rb;
++	bool window_port;
++	Rect global_bounds;
++	struct port *next;
++};
+ static struct port *ports;
+ static pthread_mutex_t plk = PTHREAD_MUTEX_INITIALIZER;
+ static _Thread_local g32 current_port;
++static _Thread_local g32 current_device;
++static _Thread_local bool device_selected;
+ 
+-static struct port *port_of(g32 g)
++static struct port *find_port_locked(g32 g)
+ {
+-	pthread_mutex_lock(&plk);
+ 	struct port *p = ports;
+ 	while (p && p->g != g) p = p->next;
++	return p;
++}
++
++static struct port *port_of(g32 g)
++{
++	pthread_mutex_lock(&plk);
++	struct port *p = find_port_locked(g);
+ 	pthread_mutex_unlock(&plk);
+ 	return p;
+ }
+ 
++// The caller holds plk.
++static struct port *new_port(NSView *view)
++{
++	struct port *p = calloc(1, sizeof *p);
++	if (!p) return NULL;
++	p->view = view;
++	p->background = (RGBColor){UINT16_MAX, UINT16_MAX, UINT16_MAX};
++	p->g = gcalloc(1, P_SIZE);
++	U32AT(p->g + P_MAGIC) = 'qdpt';
++	U32AT(p->g + P_MASTER) = p->g + P_PIXMAP;
++	p->next = ports;
++	ports = p;
++	return p;
++}
++
++g32 qd_window_port(g32 handle, NSView *view, Rect bounds)
++{
++	pthread_mutex_lock(&plk);
++	struct port *p = ports;
++	while (p && p->g != handle) p = p->next;
++	if (!handle) p = new_port(view);
++	if (p) {
++		p->window_port = true;
++		p->global_bounds = bounds;
++	}
++	g32 result = p ? p->g : 0;
++	pthread_mutex_unlock(&plk);
++	return result;
++}
++
++void qd_dispose_region(g32 region);
++
++// Both SDL-view and Carbon-window owners invalidate their guest port on disposal.
++static void remove_port(struct port **link)
++{
++	struct port *p = *link;
++	*link = p->next;
++	gfree(p->buf);
++	qd_dispose_region(p->clip_region);
++	U32AT(p->g + P_PIXMAP) = 0;
++	free(p);
++}
++
++void qd_dispose_window_port(g32 handle)
++{
++	pthread_mutex_lock(&plk);
++	for (struct port **link = &ports; *link; link = &(*link)->next)
++		if ((*link)->g == handle) { remove_port(link); break; }
++	pthread_mutex_unlock(&plk);
++}
++
++void qd_select_port(g32 handle) { current_port = handle; }
++
+ static void t_IsValidPort(uint32_t *args, struct hres *r)
+ {
+ 	RET(port_of(A(0)) != NULL);
+ }
+ 
++static g32 qd_current_port(void)
++{
++	if (!port_of(current_port)) current_port = 0;
++	return current_port;
++}
++
+ static void t_GetPort(uint32_t *args, struct hres *r)
+ {
+ 	(void)r;
+ 	if (!A(0)) return;
+-	if (!port_of(current_port)) current_port = 0;
+-	memcpy(G2H(A(0)), &current_port, sizeof current_port);
++	g32 selected = qd_current_port();
++	memcpy(G2H(A(0)), &selected, sizeof selected);
+ }
+ 
+ static void t_SetPort(uint32_t *args, struct hres *r)
+@@ -67,6 +196,45 @@ static void t_SetPort(uint32_t *args, struct hres *r)
+ 	if (!A(0) || port_of(A(0))) current_port = A(0);
+ }
+ 
++_Static_assert(sizeof(RGBColor) == 6, "i386 RGBColor");
++
++static void get_port_color(RGBColor *color, bool foreground)
++{
++	if (!color) return;
++	pthread_mutex_lock(&plk);
++	struct port *port = find_port_locked(current_port);
++	if (port) memcpy(color, foreground ? &port->foreground : &port->background, sizeof *color);
++	pthread_mutex_unlock(&plk);
++}
++
++static void set_port_color(const RGBColor *color, bool foreground)
++{
++	if (!color) return;
++	pthread_mutex_lock(&plk);
++	struct port *port = find_port_locked(current_port);
++	if (port) memcpy(foreground ? &port->foreground : &port->background, color, sizeof *color);
++	pthread_mutex_unlock(&plk);
++}
++
++static void w_GetForeColor(RGBColor *color) { get_port_color(color, true); }
++static void w_GetBackColor(RGBColor *color) { get_port_color(color, false); }
++static void w_RGBForeColor(const RGBColor *color) { set_port_color(color, true); }
++static void w_RGBBackColor(const RGBColor *color) { set_port_color(color, false); }
++
++static void t_LocalToGlobal(uint32_t *args, struct hres *r)
++{
++	(void)r;
++	if (!A(0)) return;
++	pthread_mutex_lock(&plk);
++	struct port *p = ports;
++	while (p && p->g != current_port) p = p->next;
++	Rect bounds = p && p->window_port ? p->global_bounds : (Rect){0};
++	pthread_mutex_unlock(&plk);
++	Point *point = G2H(A(0));
++	point->v += bounds.top;
++	point->h += bounds.left;
++}
++
+ static void put_rect(g32 r, int top, int left, int bottom, int right)
+ {
+ 	U16AT(r) = (uint16_t)top;
+@@ -75,29 +243,24 @@ static void put_rect(g32 r, int top, int left, int bottom, int right)
+ 	U16AT(r + 6) = (uint16_t)right;
+ }
+ 
+-// size the pixel buffer to the view's window (QuickDraw window ports covered
+-// the whole window, title bar included)
+-static void port_fit(struct port *p)
++// The caller holds plk. Keep the current buffer if allocating its replacement fails.
++static bool port_resize_locked(struct port *p, int w, int h)
+ {
+-	__block NSSize s;
+-	void (^measure)(void) = ^{
+-		NSWindow *w = p->view.window;
+-		s = w ? w.frame.size : p->view.frame.size;
+-	};
+-	if ([NSThread isMainThread]) measure();
+-	else dispatch_sync(dispatch_get_main_queue(), measure);
+-	int w = (int)s.width, h = (int)s.height;
+-	if (w < 1) w = 1;
+-	if (h < 1) h = 1;
+-	if (p->buf && w == p->w && h == p->h) return;
++	if (w <= 0 || h <= 0 || w > INT16_MAX || h > INT16_MAX) return false;
++	if (p->buf && w == p->w && h == p->h) return true;
++	int row_bytes = w * 4;
++	if (row_bytes > 0x3fff) return false; // PixMap rowBytes reserves the high two bits.
++	if (row_bytes <= 0x3ff0) row_bytes = (row_bytes + 15) & ~15;
++	g32 pixels = gcalloc(h, row_bytes);
++	if (!pixels) return false;
+ 	gfree(p->buf);
+ 	p->w = w;
+ 	p->h = h;
+-	p->rb = (w * 4 + 15) & ~15;
+-	p->buf = gcalloc(1, (uint32_t)(p->rb * h));
++	p->rb = row_bytes;
++	p->buf = pixels;
+ 	g32 pm = p->g + P_PIXMAP;
+ 	U32AT(pm) = p->buf;
+-	U16AT(pm + 4) = (uint16_t)(0x8000 | (p->rb & 0x3fff));
++	U16AT(pm + 4) = (uint16_t)(0x8000 | p->rb);
+ 	put_rect(pm + 6, 0, 0, h, w);
+ 	U32AT(pm + 22) = U32AT(pm + 26) = 72 << 16;
+ 	U16AT(pm + 30) = 16;			// RGBDirect
+@@ -105,6 +268,31 @@ static void port_fit(struct port *p)
+ 	U16AT(pm + 34) = 3;
+ 	U16AT(pm + 36) = 8;
+ 	U32AT(pm + 38) = 'BGRA';		// SDL's masks 0xff0000/0xff00/0xff on little-endian
++	return true;
++}
++
++static bool window_port_fit_locked(struct port *p)
++{
++	Rect bounds = p->global_bounds;
++	return port_resize_locked(p, bounds.right - bounds.left, bounds.bottom - bounds.top);
++}
++
++static void port_fit(g32 handle)
++{
++	void (^fit)(void) = ^{
++		pthread_mutex_lock(&plk);
++		struct port *p = find_port_locked(handle);
++		if (p && p->window_port) window_port_fit_locked(p);
++		else if (p) {
++			// SDL's NSQuickDrawView uses the whole window including the title bar.
++			NSWindow *window = p->view.window;
++			NSSize size = window ? window.frame.size : p->view.frame.size;
++			port_resize_locked(p, MAX(1, (int)size.width), MAX(1, (int)size.height));
++		}
++		pthread_mutex_unlock(&plk);
++	};
++	if ([NSThread isMainThread]) fit();
++	else dispatch_sync(dispatch_get_main_queue(), fit);
+ }
+ 
+ static void port_show(struct port *p)
+@@ -113,7 +301,10 @@ static void port_show(struct port *p)
+ 	if (!p->buf || !v) return;
+ 	__block NSRect f;
+ 	__block CGFloat wh;
+-	void (^measure)(void) = ^{ f = v.frame; wh = v.window ? v.window.frame.size.height : f.size.height; };
++	void (^measure)(void) = ^{
++		f = v.frame;
++		wh = v.window && !p->window_port ? v.window.frame.size.height : f.size.height;
++	};
+ 	if ([NSThread isMainThread]) measure();
+ 	else dispatch_sync(dispatch_get_main_queue(), measure);
+ 	// the view's pixels start where SDL put them: below the title bar
+@@ -161,30 +352,20 @@ static void port_show(struct port *p)
+ 	pthread_mutex_lock(&plk);
+ 	struct port *p = ports;
+ 	while (p && p->view != self) p = p->next;
+-	if (!p) {
+-		p = calloc(1, sizeof *p);
+-		p->view = self;
+-		p->g = gcalloc(1, P_SIZE);
+-		U32AT(p->g + P_MAGIC) = 'qdpt';
+-		U32AT(p->g + P_MASTER) = p->g + P_PIXMAP;
+-		p->next = ports;
+-		ports = p;
+-	}
++	if (!p) p = new_port(self);
++	g32 handle = p ? p->g : 0;
++	bool needs_buffer = p && !p->buf;
+ 	pthread_mutex_unlock(&plk);
+-	if (!p->buf) port_fit(p);
+-	return p->g;
++	if (needs_buffer) port_fit(handle);
++	return handle;
+ }
+ - (void)dealloc
+ {
+ 	pthread_mutex_lock(&plk);
+ 	for (struct port **q = &ports; *q; q = &(*q)->next)
+ 		if ((*q)->view == self) {
+-			struct port *p = *q;
+-			*q = p->next;
+ 			// the guest may still hold the port: keep its record, drop the pixels
+-			gfree(p->buf);
+-			U32AT(p->g + P_PIXMAP) = 0;
+-			free(p);
++			remove_port(q);
+ 			break;
+ 		}
+ 	pthread_mutex_unlock(&plk);
+@@ -194,8 +375,7 @@ static void port_show(struct port *p)
+ 
+ static void t_LockPortBits(uint32_t *args, struct hres *r)
+ {
+-	struct port *p = port_of(A(0));
+-	if (p) port_fit(p);
++	if (A(0)) port_fit(A(0));
+ 	RET(0);
+ }
+ static void t_UnlockPortBits(uint32_t *args, struct hres *r) { (void)args; RET(0); }
+@@ -206,8 +386,18 @@ static void t_GetPixRowBytes(uint32_t *args, struct hres *r) { g32 pm = pixmap(A
+ static void t_GetPixDepth(uint32_t *args, struct hres *r) { g32 pm = pixmap(A(0)); RET(pm ? U16AT(pm + 32) : 0); }
+ static void t_GetPortBounds(uint32_t *args, struct hres *r)
+ {
+-	struct port *p = port_of(A(0));
+-	if (A(1)) put_rect(A(1), 0, 0, p ? p->h : 0, p ? p->w : 0);
++	if (A(1)) {
++		pthread_mutex_lock(&plk);
++		struct port *p = ports;
++		while (p && p->g != A(0)) p = p->next;
++		int height = p ? p->h : 0, width = p ? p->w : 0;
++		if (p && p->window_port) {
++			height = p->global_bounds.bottom - p->global_bounds.top;
++			width = p->global_bounds.right - p->global_bounds.left;
++		}
++		pthread_mutex_unlock(&plk);
++		put_rect(A(1), 0, 0, height, width);
++	}
+ 	RET(A(1));
+ }
+ static void t_QDFlushPortBuffer(uint32_t *args, struct hres *r)
+@@ -333,10 +523,35 @@ static void t_DMGetGDeviceByDisplayID(uint32_t *args, struct hres *r)
+ 	RET(handle ? noErr : kDMDisplayNotFoundErr);
+ }
+ 
+-static void t_GetMainDevice(uint32_t *args, struct hres *r)
++static g32 qd_main_device(void)
+ {
+ 	CGDirectDisplayID id = CGMainDisplayID();
+-	RET(id ? qd_find_screen_device(0, id, false) : 0);
++	return id ? qd_find_screen_device(0, id, false) : 0;
++}
++
++static void t_GetMainDevice(uint32_t *args, struct hres *r) { RET(qd_main_device()); }
++
++static void t_GetGWorld(uint32_t *args, struct hres *r)
++{
++	(void)r;
++	if (A(0)) {
++		g32 port = qd_current_port();
++		memcpy(G2H(A(0)), &port, sizeof port);
++	}
++	if (A(1)) {
++		g32 device = device_selected ? current_device : qd_main_device();
++		memcpy(G2H(A(1)), &device, sizeof device);
++	}
++}
++
++static void t_SetGWorld(uint32_t *args, struct hres *r)
++{
++	(void)r;
++	g32 port = A(0), device = A(1);
++	if ((port && !port_of(port)) || (device && !qd_display_id(device))) return;
++	qd_select_port(port);
++	current_device = device;
++	device_selected = true;
+ }
+ 
+ static void t_GetDeviceList(uint32_t *args, struct hres *r)
+@@ -359,13 +574,21 @@ static void t_TestDeviceAttribute(uint32_t *args, struct hres *r)
+ 	RET((flags >> bit) & 1);
+ }
+ 
+-// ---- regions: bounding box only -----------------------------------------------------------
+-// RgnHandle -> master pointer -> {short rgnSize; Rect rgnBBox}
+-static g32 rgn_new(void)
++// ---- regions ------------------------------------------------------------------------------
++// RgnHandle -> master pointer -> {UInt16 size; Rect bounds; SInt16 rows[]}
++enum {
++	RGN_HEADER = 10,
++	RGN_STOP = INT16_MAX,
++	RGN_NO_ROW = INT16_MAX + 1,
++	RGN_MAX_WORDS = (UINT16_MAX - RGN_HEADER) / sizeof(int16_t),
++};
++
++g32 qd_new_region(void)
+ {
+ 	g32 h = gmalloc(4);
+-	g32 b = gcalloc(1, 10);
+-	U16AT(b) = 10;
++	g32 b = h ? gcalloc(1, RGN_HEADER) : 0;
++	if (!b) { gfree(h); return 0; }
++	U16AT(b) = RGN_HEADER;
+ 	U32AT(h) = b;
+ 	return h;
+ }
+@@ -373,47 +596,384 @@ static g32 rgn_box(g32 h) { return h && U32AT(h) ? U32AT(h) + 2 : 0; }
+ static int16_t S16(g32 a) { return (int16_t)U16AT(a); }
+ static int rect_empty(g32 r) { return S16(r + 4) <= S16(r) || S16(r + 6) <= S16(r + 2); }
+ 
+-static void t_NewRgn(uint32_t *args, struct hres *r) { (void)args; RET(rgn_new()); }
++void qd_dispose_region(g32 region)
++{
++	if (region) { gfree(U32AT(region)); gfree(region); }
++}
++
++void qd_set_region(g32 region, const Rect *bounds)
++{
++	g32 box = rgn_box(region);
++	if (box && bounds) {
++		memmove(G2H(box), bounds, sizeof *bounds);
++		U16AT(box - 2) = RGN_HEADER;
++	}
++}
++
++struct region_rows {
++	const int16_t *next, *end;
++	int top, bottom;
++	int16_t edges[2];
++};
++
++struct region_row {
++	int y;
++	const int16_t *edges;
++	size_t count;
++};
++
++static struct region_rows rect_rows(Rect bounds)
++{
++	if (bounds.top >= bounds.bottom || bounds.left >= bounds.right)
++		return (struct region_rows){.top = RGN_NO_ROW};
++	return (struct region_rows){.top = bounds.top, .bottom = bounds.bottom,
++		.edges = {bounds.left, bounds.right}};
++}
++
++static bool read_region(g32 handle, struct region_rows *rows)
++{
++	g32 box = rgn_box(handle);
++	if (!box) return false;
++	unsigned size = U16AT(box - 2);
++	if (size < RGN_HEADER || size % 2) return false;
++	Rect bounds;
++	memcpy(&bounds, G2H(box), sizeof bounds);
++	*rows = rect_rows(bounds);
++	if (size > RGN_HEADER) {
++		rows->next = G2H(box - 2 + RGN_HEADER);
++		rows->end = G2H(box - 2 + size);
++	}
++	return true;
++}
++
++static bool next_region_row(struct region_rows *rows, struct region_row *row)
++{
++	if (!rows->next) {
++		*row = (struct region_row){rows->top, rows->edges, rows->top == RGN_NO_ROW ? 0 : 2};
++		rows->top = rows->bottom;
++		rows->bottom = RGN_NO_ROW;
++		return true;
++	}
++	if (rows->next == rows->end) return false;
++	int y = *rows->next++;
++	if (y == RGN_STOP) {
++		row->y = RGN_NO_ROW;
++		return rows->next == rows->end;
++	}
++	if (y <= row->y) return false;
++	const int16_t *edges = rows->next;
++	int last = INT16_MIN - 1;
++	while (rows->next < rows->end && *rows->next != RGN_STOP) {
++		if (*rows->next <= last) return false;
++		last = *rows->next++;
++	}
++	size_t count = rows->next - edges;
++	if (rows->next == rows->end || count % 2) return false;
++	rows->next++;
++	*row = (struct region_row){y, edges, count};
++	return true;
++}
++
++// Each X coordinate toggles membership in its source. The mask's bits say
++// which of outside/belongs to A/belongs to B/belongs to both are in the result.
++enum { RGN_DIFF = 0x2, RGN_XOR = 0x6, RGN_SECT = 0x8, RGN_UNION = 0xe };
++
++static size_t combine_edges(const int16_t *a, size_t an, const int16_t *b, size_t bn,
++	unsigned mask, int16_t *out)
++{
++	size_t ai = 0, bi = 0, count = 0;
++	unsigned membership = 0;
++	while (ai < an || bi < bn) {
++		int ax = ai < an ? a[ai] : RGN_NO_ROW;
++		int bx = bi < bn ? b[bi] : RGN_NO_ROW;
++		int x = MIN(ax, bx);
++		unsigned before = membership;
++		if (x == ax) { membership ^= 1; ai++; }
++		if (x == bx) { membership ^= 2; bi++; }
++		if (((mask >> before) ^ (mask >> membership)) & 1) out[count++] = x;
++	}
++	return count;
++}
++
++static bool write_region(g32 handle, Rect bounds, const int16_t *words, size_t count)
++{
++	g32 block = U32AT(handle);
++	unsigned size = RGN_HEADER + count * sizeof *words;
++	if (count && size > gmalloc_size(block)) {
++		block = grealloc(block, size);
++		if (!block) return false;
++		U32AT(handle) = block;
++	}
++	U16AT(block) = size;
++	memcpy(G2H(block + 2), &bounds, sizeof bounds);
++	if (count) memcpy(G2H(block + RGN_HEADER), words, count * sizeof *words);
++	return true;
++}
++
++static void swap_edges(int16_t **a, int16_t **b)
++{
++	int16_t *saved = *a;
++	*a = *b;
++	*b = saved;
++}
++
++static void paint_port_rect(struct port *port, Rect rect)
++{
++	rect = (Rect){MAX(0, rect.top), MAX(0, rect.left), MIN(port->h, rect.bottom), MIN(port->w, rect.right)};
++	if (rect.top >= rect.bottom || rect.left >= rect.right) return;
++	struct region_rows clip = rect_rows(rect);
++	if (port->clip_region && !read_region(port->clip_region, &clip)) return;
++
++	size_t capacity = clip.next ? (size_t)(clip.end - clip.next) : 2;
++	int16_t local[32];
++	int16_t *storage = capacity <= 16 ? local : malloc(2 * capacity * sizeof *storage);
++	if (!storage) return;
++	int16_t *edges = storage, *scratch = storage + capacity;
++	size_t count = 0;
++	RGBColor color = port->foreground;
++	uint32_t pixel = 0xff000000u | (uint32_t)(color.red >> 8) << 16 |
++		(uint32_t)(color.green >> 8) << 8 | (color.blue >> 8);
++	uint8_t *pixels = G2H(port->buf);
++	struct region_row row = {.y = INT_MIN};
++
++	if (next_region_row(&clip, &row)) {
++		while (row.y < rect.bottom) {
++			int top = MAX(row.y, rect.top);
++			count = combine_edges(edges, count, row.edges, row.count, RGN_XOR, scratch);
++			swap_edges(&edges, &scratch);
++			if (!next_region_row(&clip, &row) || row.y == RGN_NO_ROW) break;
++			int bottom = MIN(row.y, rect.bottom);
++			for (size_t i = 0; i < count; i += 2) {
++				int left = MAX(rect.left, edges[i]), right = MIN(rect.right, edges[i + 1]);
++				if (left >= right) continue;
++				for (int y = top; y < bottom; y++) {
++					uint32_t *line = (uint32_t *)(pixels + (size_t)y * port->rb);
++					for (int x = left; x < right; x++) line[x] = pixel;
++				}
++			}
++		}
++	}
++	if (storage != local) free(storage);
++}
++
++static void w_PaintRect(const Rect *bounds)
++{
++	if (!bounds) return;
++	Rect rect;
++	memcpy(&rect, bounds, sizeof rect);
++	if (rect.top >= rect.bottom || rect.left >= rect.right) return;
++	pthread_mutex_lock(&plk);
++	struct port *port = find_port_locked(current_port);
++	if (port && (port->window_port ? window_port_fit_locked(port) : port->buf != 0))
++		paint_port_rect(port, rect);
++	pthread_mutex_unlock(&plk);
++}
++
++static bool combine_regions(struct region_rows a, struct region_rows b, unsigned mask, g32 dest)
++{
++	// Five edge lists, each bounded by the total number of input X values.
++	size_t capacity = (a.next ? a.end - a.next : 2) + (b.next ? b.end - b.next : 2);
++	int16_t local[5 * 16];
++	int16_t *storage = capacity <= 16 ? local : malloc(5 * capacity * sizeof *storage);
++	if (!storage) return false;
++	int16_t *edges[] = {storage, storage + capacity};
++	int16_t *scratch = storage + 2 * capacity;
++	int16_t *previous = storage + 3 * capacity, *current = storage + 4 * capacity;
++	size_t counts[] = {0, 0}, previous_count = 0;
++	struct region_rows inputs[] = {a, b};
++	struct region_row rows[] = {{.y = INT_MIN}, {.y = INT_MIN}};
++	int16_t inline_words[32], *words = inline_words;
++	size_t word_count = 0, word_capacity = sizeof inline_words / sizeof *inline_words;
++	Rect bounds = {.left = INT16_MAX, .right = INT16_MIN};
++	bool intersects = false, has_stop_coordinate = false;
++
++	if (!next_region_row(&inputs[0], &rows[0]) || !next_region_row(&inputs[1], &rows[1]))
++		goto done;
++	while (rows[0].y != RGN_NO_ROW || rows[1].y != RGN_NO_ROW) {
++		int y = MIN(rows[0].y, rows[1].y);
++		for (unsigned i = 0; i < 2; i++) {
++			if (rows[i].y != y) continue;
++			counts[i] = combine_edges(edges[i], counts[i], rows[i].edges, rows[i].count,
++				RGN_XOR, scratch);
++			swap_edges(&edges[i], &scratch);
++			if (!next_region_row(&inputs[i], &rows[i])) goto done;
++		}
++		size_t count = combine_edges(edges[0], counts[0], edges[1], counts[1], mask, current);
++		if (!dest && count) { intersects = true; goto done; }
++
++		size_t changes = combine_edges(previous, previous_count, current, count, RGN_XOR, scratch);
++		if (changes) {
++			size_t required = word_count + changes + 3; // y, row stop, final stop
++			if (required > RGN_MAX_WORDS) goto done;
++			if (required > word_capacity) {
++				word_capacity = MIN(RGN_MAX_WORDS, MAX(required, 2 * word_capacity));
++				int16_t *larger = words == inline_words ? malloc(word_capacity * sizeof *words)
++					: realloc(words, word_capacity * sizeof *words);
++				if (!larger) goto done;
++				if (words == inline_words) memcpy(larger, words, word_count * sizeof *words);
++				words = larger;
++			}
++			if (!word_count) bounds.top = y;
++			bounds.bottom = y;
++			if (count) {
++				bounds.left = MIN(bounds.left, current[0]);
++				bounds.right = MAX(bounds.right, current[count - 1]);
++			}
++			has_stop_coordinate |= y == RGN_STOP || scratch[changes - 1] == RGN_STOP;
++			words[word_count++] = y;
++			memcpy(words + word_count, scratch, changes * sizeof *words);
++			word_count += changes;
++			words[word_count++] = RGN_STOP;
++		}
++		swap_edges(&previous, &current);
++		previous_count = count;
++	}
++
++	// Inputs must close their final spans. Commit only after reading both
++	// sources, since any of the handles can be the destination.
++	if (dest && !counts[0] && !counts[1]) {
++		if (!word_count) qd_set_region(dest, &(Rect){0});
++		else if (word_count == 8) qd_set_region(dest, &bounds); // two rows, two X toggles each
++		else if (!has_stop_coordinate) {
++			words[word_count++] = RGN_STOP;
++			write_region(dest, bounds, words, word_count);
++		}
++	}
++done:
++	if (storage != local) free(storage);
++	if (words != inline_words) free(words);
++	return intersects;
++}
++
++static void t_NewRgn(uint32_t *args, struct hres *r) { (void)args; RET(qd_new_region()); }
+ static void t_DisposeRgn(uint32_t *args, struct hres *r)
+ {
+ 	(void)r;
+-	if (A(0)) { gfree(U32AT(A(0))); gfree(A(0)); }
++	qd_dispose_region(A(0));
+ }
+-static void t_SetEmptyRgn(uint32_t *args, struct hres *r) { (void)r; g32 b = rgn_box(A(0)); if (b) put_rect(b, 0, 0, 0, 0); }
++static void t_SetEmptyRgn(uint32_t *args, struct hres *r) { (void)r; qd_set_region(A(0), &(Rect){0}); }
+ static void t_SetRectRgn(uint32_t *args, struct hres *r)
+ {
+ 	// (rgn, left, top, right, bottom), shorts in 4-byte slots
+ 	(void)r;
+-	g32 b = rgn_box(A(0));
+-	if (b) put_rect(b, (int16_t)A(2), (int16_t)A(1), (int16_t)A(4), (int16_t)A(3));
+-	if (b && rect_empty(b)) put_rect(b, 0, 0, 0, 0);
++	Rect bounds = {(int16_t)A(2), (int16_t)A(1), (int16_t)A(4), (int16_t)A(3)};
++	if (bounds.top >= bounds.bottom || bounds.left >= bounds.right) bounds = (Rect){0};
++	qd_set_region(A(0), &bounds);
+ }
+ static void t_RectRgn(uint32_t *args, struct hres *r)
+ {
+ 	(void)r;
+-	g32 b = rgn_box(A(0));
+-	if (b && A(1)) memcpy(G2H(b), G2H(A(1)), 8);
++	qd_set_region(A(0), G2H(A(1)));
+ }
+-static void t_UnionRgn(uint32_t *args, struct hres *r)
++
++static bool copy_region(g32 source, g32 destination)
++{
++	g32 box = rgn_box(source);
++	if (!box || !rgn_box(destination)) return false;
++	if (source == destination) return true;
++	unsigned size = U16AT(box - 2);
++	if (size < RGN_HEADER || size % 2) return false;
++	Rect bounds;
++	memcpy(&bounds, G2H(box), sizeof bounds);
++	return write_region(destination, bounds, G2H(box + sizeof bounds),
++		(size - RGN_HEADER) / sizeof(int16_t));
++}
++
++static void t_CopyRgn(uint32_t *args, struct hres *r)
++{
++	(void)r;
++	copy_region(A(0), A(1));
++}
++
++static void t_SetClip(uint32_t *args, struct hres *r)
+ {
+-	// (a, b, dst)
+ 	(void)r;
+-	g32 a = rgn_box(A(0)), b = rgn_box(A(1)), d = rgn_box(A(2));
+-	if (!a || !b || !d) return;
+-	if (rect_empty(a)) { memmove(G2H(d), G2H(b), 8); return; }
+-	if (rect_empty(b)) { memmove(G2H(d), G2H(a), 8); return; }
+-	int top = MIN(S16(a), S16(b)), left = MIN(S16(a + 2), S16(b + 2));
+-	int bottom = MAX(S16(a + 4), S16(b + 4)), right = MAX(S16(a + 6), S16(b + 6));
+-	put_rect(d, top, left, bottom, right);
++	if (!A(0)) return;
++	pthread_mutex_lock(&plk);
++	struct port *port = find_port_locked(current_port);
++	if (port) {
++		g32 clip = port->clip_region ? port->clip_region : qd_new_region();
++		if (copy_region(A(0), clip)) port->clip_region = clip;
++		else if (!port->clip_region) qd_dispose_region(clip);
++	}
++	pthread_mutex_unlock(&plk);
+ }
++
++static void t_GetClip(uint32_t *args, struct hres *r)
++{
++	(void)r;
++	if (!A(0)) return;
++	pthread_mutex_lock(&plk);
++	struct port *port = find_port_locked(current_port);
++	if (port && port->clip_region) copy_region(port->clip_region, A(0));
++	else if (port) qd_set_region(A(0), &(Rect){-INT16_MAX, -INT16_MAX, INT16_MAX, INT16_MAX});
++	pthread_mutex_unlock(&plk);
++}
++
++static void t_OffsetRgn(uint32_t *args, struct hres *r)
++{
++	(void)r;
++	int dh = (int16_t)A(1), dv = (int16_t)A(2);
++	g32 box = rgn_box(A(0));
++	if (!box || (!dh && !dv) || rect_empty(box)) return;
++	unsigned size = U16AT(box - 2);
++	if (size < RGN_HEADER || size % 2) return;
++	int top = S16(box) + dv, bottom = S16(box + 4) + dv;
++	int left = S16(box + 2) + dh, right = S16(box + 6) + dh;
++	int limit = size == RGN_HEADER ? INT16_MAX : RGN_STOP - 1;
++	if (top < INT16_MIN || left < INT16_MIN || bottom > limit || right > limit) return;
++
++	if (size > RGN_HEADER) {
++		int16_t *words = G2H(box - 2 + RGN_HEADER), *end = G2H(box - 2 + size);
++		struct region_rows input = {.next = words, .end = end};
++		struct region_row row = {.y = INT_MIN};
++		// Check the whole record before updating it. An out-of-range
++		// inversion coordinate must not wrap or turn into a terminator.
++		for (;;) {
++			if (!next_region_row(&input, &row)) return;
++			if (row.y == RGN_NO_ROW) break;
++			if (row.y + dv < top || row.y + dv > bottom) return;
++			if (row.count && (row.edges[0] + dh < left || row.edges[row.count - 1] + dh > right))
++				return;
++		}
++		bool at_y = true;
++		for (int16_t *word = words; word < end; word++) {
++			if (*word == RGN_STOP) at_y = true;
++			else {
++				*word += at_y ? dv : dh;
++				at_y = false;
++			}
++		}
++	}
++	put_rect(box, top, left, bottom, right);
++}
++
++static void region_op(g32 a, g32 b, g32 dest, unsigned mask)
++{
++	struct region_rows first, second;
++	if (rgn_box(dest) && read_region(a, &first) && read_region(b, &second))
++		combine_regions(first, second, mask, dest);
++}
++
++static void t_UnionRgn(uint32_t *args, struct hres *r) { (void)r; region_op(A(0), A(1), A(2), RGN_UNION); }
++static void t_SectRgn(uint32_t *args, struct hres *r) { (void)r; region_op(A(0), A(1), A(2), RGN_SECT); }
++static void t_DiffRgn(uint32_t *args, struct hres *r) { (void)r; region_op(A(0), A(1), A(2), RGN_DIFF); }
++
+ static void t_RectInRgn(uint32_t *args, struct hres *r)
+ {
+-	// (const Rect *, rgn): do they overlap?
+-	g32 a = A(0), b = rgn_box(A(1));
+-	if (!a || !b || rect_empty(a) || rect_empty(b)) { RET(0); return; }
+-	RET(S16(a) < S16(b + 4) && S16(b) < S16(a + 4) && S16(a + 2) < S16(b + 6) && S16(b + 2) < S16(a + 6));
++	struct region_rows rows;
++	Rect bounds;
++	if (!A(0) || !read_region(A(1), &rows)) { RET(0); return; }
++	memcpy(&bounds, G2H(A(0)), sizeof bounds);
++	RET(combine_regions(rect_rows(bounds), rows, RGN_SECT, 0));
+ }
+ static void t_EmptyRgn(uint32_t *args, struct hres *r) { g32 b = rgn_box(A(0)); RET(!b || rect_empty(b)); }
++static void t_IsRegionRectangular(uint32_t *args, struct hres *r)
++{
++	g32 box = rgn_box(A(0));
++	RET(box && U16AT(box - 2) == RGN_HEADER);
++}
++
+ int qd_copy_region_bounds(g32 region, void *bounds)
+ {
+ 	g32 box = rgn_box(region);
+@@ -434,6 +994,13 @@ static void t_SetRect(uint32_t *args, struct hres *r)
+ 	if (A(0)) put_rect(A(0), (int16_t)A(2), (int16_t)A(1), (int16_t)A(4), (int16_t)A(3));
+ }
+ 
++static int w_PtInRect(uint32_t packed_point, const Rect *rect)
++{
++	// i386 passes both signed Point fields in one stack word: v, then h.
++	int16_t v = (int16_t)packed_point, h = (int16_t)(packed_point >> 16);
++	return rect && v >= rect->top && v < rect->bottom && h >= rect->left && h < rect->right;
++}
++
+ // ---- Memory Manager handles: master pointer -> guest block ---------------------------------
+ static void t_NewHandle(uint32_t *args, struct hres *r)
+ {
+@@ -483,7 +1050,16 @@ static void t_vm_deallocate(uint32_t *args, struct hres *r) { if (A(1)) low_free
+ static struct hfn qd[] = {
+ 	G("_SetQDGlobalsRandomSeed", w_SetQDGlobalsRandomSeed, "v:i"),
+ 	G("_GetQDGlobalsRandomSeed", w_GetQDGlobalsRandomSeed, "i:"),
++	G("_GetQDGlobalsDarkGray", w_GetQDGlobalsDarkGray, "p:p"),
++	G("_GetQDGlobalsBlack", w_GetQDGlobalsBlack, "p:p"),
++	G("_GetQDGlobalsWhite", w_GetQDGlobalsWhite, "p:p"),
++	G("_SetCursor", w_SetCursor, "v:p"),
+ 	R("_IsValidPort", t_IsValidPort), R("_GetPort", t_GetPort), R("_SetPort", t_SetPort),
++	G("_GetForeColor", w_GetForeColor, "v:p"), G("_GetBackColor", w_GetBackColor, "v:p"),
++	G("_RGBForeColor", w_RGBForeColor, "v:p"), G("_RGBBackColor", w_RGBBackColor, "v:p"),
++	G("_PaintRect", w_PaintRect, "v:p"),
++	R("_GetGWorld", t_GetGWorld), R("_SetGWorld", t_SetGWorld),
++	R("_LocalToGlobal", t_LocalToGlobal),
+ 	R("_DMGetFirstScreenDevice", t_DMGetFirstScreenDevice), R("_DMGetNextScreenDevice", t_DMGetNextScreenDevice),
+ 	R("_DMGetDisplayIDByGDevice", t_DMGetDisplayIDByGDevice), R("_DMGetGDeviceByDisplayID", t_DMGetGDeviceByDisplayID),
+ 	R("_GetMainDevice", t_GetMainDevice), R("_GetDeviceList", t_GetDeviceList),
+@@ -492,11 +1068,17 @@ static struct hfn qd[] = {
+ 	R("_GetPortPixMap", t_GetPortPixMap), R("_GetPixBaseAddr", t_GetPixBaseAddr),
+ 	R("_GetPixRowBytes", t_GetPixRowBytes), R("_GetPixDepth", t_GetPixDepth),
+ 	R("_GetPortBounds", t_GetPortBounds), R("_QDFlushPortBuffer", t_QDFlushPortBuffer),
++	R("_SetClip", t_SetClip), R("_GetClip", t_GetClip),
+ 	R("_QDIsPortBuffered", t_true),
+ 	R("_NewRgn", t_NewRgn), R("_DisposeRgn", t_DisposeRgn), R("_SetEmptyRgn", t_SetEmptyRgn),
+ 	R("_SetRectRgn", t_SetRectRgn), R("_MacSetRectRgn", t_SetRectRgn), R("_RectRgn", t_RectRgn),
++	R("_CopyRgn", t_CopyRgn), R("_OffsetRgn", t_OffsetRgn),
+ 	R("_UnionRgn", t_UnionRgn), R("_MacUnionRgn", t_UnionRgn), R("_RectInRgn", t_RectInRgn),
++	R("_SectRgn", t_SectRgn), R("_MacSectRgn", t_SectRgn),
++	R("_DiffRgn", t_DiffRgn), R("_MacDiffRgn", t_DiffRgn),
+ 	R("_EmptyRgn", t_EmptyRgn), R("_GetRegionBounds", t_GetRegionBounds), R("_SetRect", t_SetRect),
++	G("_PtInRect", w_PtInRect, "i:up"),
++	R("_IsRegionRectangular", t_IsRegionRectangular),
+ 	R("_NewHandle", t_NewHandle), R("_NewHandleClear", t_NewHandle), R("_DisposeHandle", t_DisposeHandle),
+ 	R("_NSAllocateMemoryPages", t_NSAllocateMemoryPages), R("_NSDeallocateMemoryPages", t_NSDeallocateMemoryPages),
+ 	R("_NSCopyMemoryPages", t_NSCopyMemoryPages),

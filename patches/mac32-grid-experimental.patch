@@ -1,0 +1,2581 @@
+diff --git a/src/apple.m b/src/apple.m
+index 2c1f716..43ad7fd 100644
+--- a/src/apple.m
++++ b/src/apple.m
+@@ -17,7 +17,32 @@
+ 
+ // Boolean / OSErr results: the host leaves junk above the low byte/half
+ static int w_CFBooleanGetValue(CFBooleanRef b) { return CFBooleanGetValue(b) ? 1 : 0; }
+-static int w_Gestalt(uint32_t sel, int32_t *resp) { SInt32 v = 0; OSErr e = Gestalt(sel, &v); if (resp) *resp = v; return e; }
++int grid_quicktime_diagnostic(void)
++{
++	if (!getenv("MAC32_GRID_TRACE_AFTER_QUICKTIME_CHECK")) return 0;
++	extern void *guest_main_cfbundle(void);
++	CFBundleRef bundle = guest_main_cfbundle();
++	CFStringRef identity = bundle ? CFBundleGetIdentifier(bundle) : NULL;
++	return identity && CFEqual(identity, CFSTR("com.feralinteractive.grid.gr"));
++}
++
++static int w_Gestalt(uint32_t sel, int32_t *resp)
++{
++	SInt32 value = 0;
++	OSErr status = Gestalt(sel, &value);
++	if (sel == 'qtim') {
++		LOG("Carbon: Gestalt(qtim) returned %d, version %#x\n", status, (unsigned)value);
++		// Opt-in diagnostic only. Do not advertise an installed QuickTime
++		// to other guests, or report this as movie support.
++		if (status && grid_quicktime_diagnostic()) {
++			value = 0x03000000;
++			status = noErr;
++			LOG("GRID diagnostic: reporting QuickTime 3.0 to trace the next call; movie playback is not implemented\n");
++		}
++	}
++	if (resp) *resp = value;
++	return status;
++}
+ // The launcher brings itself forward with the old Carbon call, which modern
+ // macOS ignores; ask AppKit as well.
+ static int w_SetFrontProcess(const ProcessSerialNumber *p)
+@@ -705,14 +730,25 @@ static void t_CFStringAppendFormat(uint32_t *args, struct hres *r)
+ 	}
+ }
+ 
+-static void t_CFStringCreateWithFormat(uint32_t *args, struct hres *r)
++static g32 create_formatted_cfstring(g32 allocator, g32 format, const uint32_t *words)
+ {
+-	// alloc, formatOptions, format, ...: %@ handled by our formatter
+-	NSString *f = hobj_unwrap(A(2));
++	NSString *f = hobj_unwrap(format);
++	if (!f || !words) return 0;
+ 	int n;
+-	char *s = gvformat_objc(f.UTF8String, &args[3], &n, describe_obj);
+-	RET(hobj_wrap((void *)CFStringCreateWithCString(NULL, s, kCFStringEncodingUTF8)));
++	char *s = gvformat_objc(f.UTF8String, words, &n, describe_obj);
++	CFStringRef result = CFStringCreateWithBytes(hobj_unwrap(allocator), (const UInt8 *)s, n,
++		kCFStringEncodingUTF8, false);
+ 	free(s);
++	return hobj_wrap((void *)result);
++}
++static void t_CFStringCreateWithFormat(uint32_t *args, struct hres *r)
++{
++	RET(create_formatted_cfstring(A(0), A(2), args + 3));
++}
++static void t_CFStringCreateWithFormatAndArguments(uint32_t *args, struct hres *r)
++{
++	// Darwin i386 va_list is a pointer to the first guest argument word.
++	RET(create_formatted_cfstring(A(0), A(2), G2H(A(3))));
+ }
+ // CGRect return: four floats through the hidden pointer on i386
+ static void t_CGDisplayBounds(uint32_t *args, struct hres *r)
+@@ -874,6 +910,7 @@ static struct hfn apple[] = {
+ 	G("_CFUUIDCreate", CFUUIDCreate, "o:o"), G("_CFUUIDCreateString", CFUUIDCreateString, "o:oo"),
+ 	G("_CFEqual", w_CFEqual, "i:oo"),
+ 	R("_CFStringCreateWithFormat", t_CFStringCreateWithFormat),
++	R("_CFStringCreateWithFormatAndArguments", t_CFStringCreateWithFormatAndArguments),
+ 	R("_CFStringAppendFormat", t_CFStringAppendFormat),
+ 	G("_CFURLCreateWithBytes", w_CFURLCreateWithBytes, "o:opiuo"),
+ 	R("_CGDisplayBounds", t_CGDisplayBounds),
+diff --git a/src/apple2.m b/src/apple2.m
+index 9088d90..e9bbc0d 100644
+--- a/src/apple2.m
++++ b/src/apple2.m
+@@ -26,10 +26,16 @@ static g32 w_CFBundleGetFunctionPointerForName(CFBundleRef bundle, CFStringRef f
+ 		return 0;
+ 
+ 	// A native framework address cannot be called by the i386 guest.
+-	// Return a typed thunk only when the requested bundle exports it.
++	// Most lookups require a native export. These old Carbon constructors
++	// are provided by the bridge even though the host removed them.
+ 	g32 thunk = host_lookup(symbol);
+-	if (thunk && CFBundleGetFunctionPointerForName(bundle, function))
+-		return thunk;
++	if (thunk) {
++		if (CFBundleGetFunctionPointerForName(bundle, function)) return thunk;
++		CFStringRef identifier = CFBundleGetIdentifier(bundle);
++		if ((!strcmp(symbol, "_CreateRoundButtonControl") ||
++		     !strcmp(symbol, "_CreateEditUnicodeTextControl")) && identifier &&
++		    CFEqual(identifier, CFSTR("com.apple.Carbon"))) return thunk;
++	}
+ 	LOG("CFBundle: no guest-callable function %s\n", symbol + 1);
+ 	return 0;
+ }
+diff --git a/src/audio.c b/src/audio.c
+index 084eee8..78eb029 100644
+--- a/src/audio.c
++++ b/src/audio.c
+@@ -542,8 +542,24 @@ static void t_FindNextComponent(uint32_t *args, struct hres *r)
+ 		d.componentManufacturer = kAudioUnitManufacturer_Apple;
+ 	}
+ 	AudioComponent c = AudioComponentFindNext(A(0) ? hobj_unwrap(A(0)) : NULL, &d);
++	if (d.componentType == 'imdc')
++		LOG("Component Manager: FindNextComponent(imdc) %s\n", c ? "found a component" : "found no component");
+ 	RET(c ? hobj_wrap(c) : 0);
+ }
++static void t_GetComponentInfo(uint32_t *args, struct hres *r)
++{
++	// Legacy image decompressor enumeration can return no component.
++	// Preserve that result instead of dereferencing a null AudioComponent.
++	if (!A(0)) { RET(-50); return; }
++	// The five fixed-width fields match the old ComponentDescription.
++	// Resource handles for names, descriptions and icons are not bridged.
++	if (A(2) || A(3) || A(4)) { RET(-4); return; }
++	AudioComponent component = hobj_unwrap(A(0));
++	AudioComponentDescription desc;
++	OSStatus status = AudioComponentGetDescription(component, &desc);
++	if (!status && A(1)) memcpy(G2H(A(1)), &desc, sizeof desc);
++	RET(status);
++}
+ static void t_OpenAComponent(uint32_t *args, struct hres *r)
+ {
+ 	AudioComponentInstance u = NULL;
+@@ -907,6 +923,7 @@ static struct hfn au[] = {
+ 	G("_AudioConverterConvertBuffer", w_AudioConverterConvertBuffer, "i:oupup"),
+ 	R("_AudioConverterFillComplexBuffer", t_AudioConverterFillComplexBuffer),
+ 	R("_FindNextComponent", t_FindNextComponent), R("_OpenAComponent", t_OpenAComponent),
++	R("_GetComponentInfo", t_GetComponentInfo),
+ 	R("_OpenComponent", t_OpenComponent), R("_CloseComponent", t_CloseComponent),
+ 	R("_AudioComponentFindNext", t_FindNextComponent), R("_AudioComponentInstanceNew", t_AudioComponentInstanceNew),
+ 	G("_AudioComponentInstanceGetComponent", AudioComponentInstanceGetComponent, "o:o"),
+diff --git a/src/carbon_thunks.c b/src/carbon_thunks.c
+index 1043c86..2803e08 100644
+--- a/src/carbon_thunks.c
++++ b/src/carbon_thunks.c
+@@ -50,7 +50,6 @@ static struct hfn carbon[] = {
+ 	G("_FSIsAliasFile", FSIsAliasFile, "i:ppp"),
+ 	G("_FSOpenIterator", FSOpenIterator, "i:puO"),
+ 	G("_FSOpenResFile", FSOpenResFile, "i:pi"),
+-	G("_FSOpenResourceFile", FSOpenResourceFile, "i:pupip"),
+ 	G("_FSReadFork", FSReadFork, "i:iulupW"),
+ 	G("_FSResolveAliasFile", FSResolveAliasFile, "i:pBpp"),
+ 	G("_FSSetForkPosition", FSSetForkPosition, "i:iul"),
+diff --git a/src/carbon_windows.m b/src/carbon_windows.m
+index 225745e..33af33f 100644
+--- a/src/carbon_windows.m
++++ b/src/carbon_windows.m
+@@ -9,11 +9,32 @@
+ @interface Mac32CarbonWindow : NSWindow
+ @property uint32_t carbonClass;
+ @property uint32_t carbonAttributes;
++@property(nonatomic, retain) NSButton *carbonCancelButton;
+ @end
+ 
+ @implementation Mac32CarbonWindow
+ - (BOOL)canBecomeKeyWindow { return YES; }
+ - (BOOL)canBecomeMainWindow { return YES; }
++
++- (BOOL)performKeyEquivalent:(NSEvent *)event
++{
++	NSButton *button = self.carbonCancelButton;
++	NSEventModifierFlags modifiers = NSEventModifierFlagCommand | NSEventModifierFlagControl |
++		NSEventModifierFlagOption | NSEventModifierFlagShift;
++	if (button.window == self && button.enabled && !button.hiddenOrHasHiddenAncestor &&
++	    event.type == NSEventTypeKeyDown && !(event.modifierFlags & modifiers) &&
++	    [event.charactersIgnoringModifiers isEqualToString:@"\033"]) {
++		[button performClick:nil];
++		return YES;
++	}
++	return [super performKeyEquivalent:event];
++}
++
++- (void)dealloc
++{
++	[_carbonCancelButton release];
++	[super dealloc];
++}
+ @end
+ 
+ static NSWindow *cocoa_window(void *handle)
+@@ -47,7 +68,12 @@ static NSWindow *w_GetNextWindow(void *handle)
+ 	return index != NSNotFound && index + 1 < windows.count ? windows[index + 1] : nil;
+ }
+ 
+-static void w_ShowWindow(void *handle) { [cocoa_window(handle) orderFront:nil]; }
++static void w_ShowWindow(void *handle)
++{
++	NSWindow *window = cocoa_window(handle);
++	[window orderFront:nil];
++	LOG("Carbon: ShowWindow Cocoa visible = %u\n", (unsigned)window.visible);
++}
+ static void w_HideWindow(void *handle) { [cocoa_window(handle) orderOut:nil]; }
+ 
+ static OSStatus w_GetWindowClass(void *handle, uint32_t *result)
+@@ -101,6 +127,40 @@ static OSStatus w_SetAutomaticControlDragTrackingEnabledForWindow(void *handle,
+ 	return enabled ? unimpErr : noErr;
+ }
+ 
++static OSStatus w_GetThemeTextDimensions(NSString *text, ThemeFontID font, ThemeDrawState state,
++	Boolean wrap, Point *io_bounds, SInt16 *out_baseline)
++{
++	_Static_assert(sizeof(Point) == 4 && offsetof(Point, h) == 2, "i386 QuickDraw Point layout");
++	if (!io_bounds || ![text isKindOfClass:[NSString class]]) return paramErr;
++	SInt16 wrap_width = 0;
++	if (wrap) {
++		memcpy(&wrap_width, &io_bounds->h, sizeof wrap_width);
++		if (wrap_width <= 0) return paramErr;
++	}
++	HIThemeTextInfo info = {
++		.version = 1, .state = state, .fontID = font,
++		.truncationPosition = kHIThemeTextTruncationNone,
++	};
++	CGFloat width = 0, height = 0, first_baseline = 0;
++	OSStatus status = HIThemeGetTextDimensions((__bridge CFStringRef)text, wrap_width, &info,
++		wrap ? NULL : &width, &height, out_baseline ? &first_baseline : NULL);
++	if (status != noErr) return status;
++	width = wrap ? wrap_width : ceil(width);
++	height = ceil(height);
++	// HITheme measures from the top; QuickDraw measures up from the bottom.
++	CGFloat baseline = out_baseline ? round(first_baseline - height) : 0;
++	if (!(width >= 0 && width <= INT16_MAX && height >= 0 && height <= INT16_MAX &&
++	      baseline >= INT16_MIN && baseline <= INT16_MAX))
++		return paramErr;
++	const Point bounds = {.v = (SInt16)height, .h = (SInt16)width};
++	const SInt16 guest_baseline = (SInt16)baseline;
++	memcpy(io_bounds, &bounds, sizeof bounds);
++	if (out_baseline) memcpy(out_baseline, &guest_baseline, sizeof guest_baseline);
++	LOG("Carbon: GetThemeTextDimensions font %u state %u wrap %u -> %dx%d, baseline %d\n",
++	    (unsigned)font, (unsigned)state, (unsigned)wrap, bounds.h, bounds.v, guest_baseline);
++	return noErr;
++}
++
+ static OSStatus w_SetThemeWindowBackground(void *handle, int32_t brush, uint32_t update)
+ {
+ 	NSWindow *window = cocoa_window(handle);
+@@ -157,6 +217,291 @@ static EventTargetRef w_GetControlEventTarget(id control)
+ 	return [control isKindOfClass:[NSView class]] ? carbon_target(control) : NULL;
+ }
+ 
++static EventTargetRef w_HIObjectGetEventTarget(id object)
++{
++	if (!object) return NULL;
++	if (![object isKindOfClass:[NSView class]]) return HIObjectGetEventTarget((HIObjectRef)object);
++	// Both Carbon entry points must see the same handlers on a Cocoa control.
++	EventTargetRef target = carbon_target(object);
++	LOG("Carbon: HIObjectGetEventTarget(%s) -> %p\n", [object className].UTF8String, target);
++	return target;
++}
++
++static EventRef create_carbon_control_event(id control, UInt32 kind, EventTime time)
++{
++	EventRef event = NULL;
++	if (CreateEvent(NULL, kEventClassControl, kind, time, kEventAttributeUserEvent, &event) != noErr)
++		return NULL;
++	SetEventParameter(event, kEventParamDirectObject, typeControlRef, sizeof control, &control);
++	return event;
++}
++
++static void send_carbon_control_hit(id control, ControlPartCode part)
++{
++	EventTargetRef target = w_GetControlEventTarget(control);
++	EventRef event = target ? create_carbon_control_event(control, kEventControlHit, GetCurrentEventTime()) : NULL;
++	if (!event) return;
++	SetEventParameter(event, kEventParamControlPart, typeControlPartCode, sizeof part, &part);
++	SendEventToEventTarget(event, target);
++	ReleaseEvent(event);
++}
++
++@interface Mac32CarbonButton : NSButton
++- (void)sendCarbonHit:(id)sender;
++@end
++
++@implementation Mac32CarbonButton
++- (void)sendCarbonHit:(id)sender
++{
++	send_carbon_control_hit(self, kControlButtonPart);
++}
++@end
++
++@interface Mac32CarbonBevelButton : Mac32CarbonButton
++@end
++
++@implementation Mac32CarbonBevelButton
++@end
++
++@interface Mac32CarbonRoundButton : Mac32CarbonButton
++@end
++
++@implementation Mac32CarbonRoundButton
++@end
++
++@interface Mac32CarbonCheckBoxCell : NSButtonCell
++@property(nonatomic) BOOL autoToggle;
++@end
++
++@implementation Mac32CarbonCheckBoxCell
++- (NSInteger)nextState
++{
++	if (!self.autoToggle) return self.state;
++	return self.state == NSControlStateValueOn ? NSControlStateValueOff : NSControlStateValueOn;
++}
++@end
++
++@interface Mac32CarbonCheckBox : Mac32CarbonButton
++@property(nonatomic) int32_t carbonValue;
++@end
++
++@implementation Mac32CarbonCheckBox
+++ (Class)cellClass { return [Mac32CarbonCheckBoxCell class]; }
++
++- (int32_t)carbonValue
++{
++	NSControlStateValue state = self.state;
++	return state == NSControlStateValueMixed ? kControlCheckBoxMixedValue : (int32_t)state;
++}
++
++- (void)setCarbonValue:(int32_t)value
++{
++	self.state = value == kControlCheckBoxMixedValue ? NSControlStateValueMixed : value;
++}
++@end
++
++@interface Mac32CarbonUserPane : NSView
++@property g32 carbonDraw;
++@end
++
++@implementation Mac32CarbonUserPane
++- (void)drawRect:(NSRect)dirtyRect
++{
++	if (self.carbonDraw)
++		gcall(self.carbonDraw, 2, hobj_wrap(self), (uint32_t)kControlEntireControl);
++}
++@end
++
++@interface Mac32CarbonStaticText : NSTextField
++@end
++
++@implementation Mac32CarbonStaticText
++@end
++
++@interface Mac32CarbonEditText : NSTextField
++@end
++
++@implementation Mac32CarbonEditText
++@end
++
++static NSTextField *carbon_text_field(id handle)
++{
++	return [handle isKindOfClass:[Mac32CarbonStaticText class]] ||
++	    [handle isKindOfClass:[Mac32CarbonEditText class]] ? handle : nil;
++}
++
++@interface Mac32CarbonTabs : NSTabView
++@property int32_t carbonMaximum;
++@end
++
++@implementation Mac32CarbonTabs
++@end
++
++@interface Mac32CarbonGroupBox : NSBox
++@end
++
++@implementation Mac32CarbonGroupBox
++@end
++
++@interface Mac32CarbonSeparator : NSBox
++@end
++
++@implementation Mac32CarbonSeparator
++- (NSView *)hitTest:(NSPoint)point
++{
++	return nil;
++}
++@end
++
++@interface Mac32CarbonChasingArrows : NSProgressIndicator
++@property(nonatomic) BOOL carbonAnimating;
++@end
++
++@implementation Mac32CarbonChasingArrows
++- (NSView *)hitTest:(NSPoint)point { return nil; }
++
++- (void)setCarbonAnimating:(BOOL)animating
++{
++	if (_carbonAnimating == animating) return;
++	_carbonAnimating = animating;
++	if (animating) [self startAnimation:nil];
++	else [self stopAnimation:nil];
++}
++@end
++
++extern Boolean IsMenuItemEnabled(MenuRef menu, MenuItemIndex item);
++extern OSStatus GetMenuItemAttributes(MenuRef menu, MenuItemIndex item, MenuItemAttributes *attributes);
++extern UInt16 CountMenuItems(MenuRef menu);
++extern OSStatus CopyMenuItemTextAsCFString(MenuRef menu, MenuItemIndex item, CFStringRef *title);
++
++@interface Mac32CarbonPopup : NSControl {
++	NSTextField *_label;
++	NSPopUpButton *_popup;
++	MenuRef _carbonMenu;
++	CGFloat _titleWidth;
++	BOOL _variableWidth;
++}
++- (instancetype)initWithFrame:(NSRect)frame title:(NSString *)title
++	width:(CGFloat)titleWidth variableWidth:(BOOL)variableWidth rightAligned:(BOOL)rightAligned;
++@property(nonatomic, assign) MenuRef carbonMenu;
++@property(nonatomic, readonly) NSString *carbonTitle;
++@property(nonatomic) int32_t carbonValue;
++@property(nonatomic, readonly) int32_t carbonMaximum;
++@property(nonatomic, readonly) NSSize carbonBestSize;
++@end
++
++@implementation Mac32CarbonPopup
++- (instancetype)initWithFrame:(NSRect)frame title:(NSString *)title
++	width:(CGFloat)titleWidth variableWidth:(BOOL)variableWidth rightAligned:(BOOL)rightAligned
++{
++	self = [super initWithFrame:frame];
++	if (!self) return nil;
++	_variableWidth = variableWidth;
++	_label = [NSTextField labelWithString:title ?: @""];
++	_label.lineBreakMode = NSLineBreakByTruncatingTail;
++	if (rightAligned) _label.alignment = NSTextAlignmentRight;
++	_titleWidth = titleWidth == -1 ? ceil(_label.intrinsicContentSize.width) : titleWidth;
++	[self addSubview:_label];
++	_popup = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
++	_popup.target = self;
++	_popup.action = @selector(selectionChanged:);
++	_popup.menu.autoenablesItems = NO;
++	[self addSubview:_popup];
++	[_popup release];
++	[self resizeSubviewsWithOldSize:NSZeroSize];
++	[[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(willOpen:)
++		name:NSPopUpButtonWillPopUpNotification object:_popup];
++	return self;
++}
++
++- (void)dealloc
++{
++	[[NSNotificationCenter defaultCenter] removeObserver:self];
++	if (_carbonMenu) CFRelease(_carbonMenu);
++	[super dealloc];
++}
++
++- (void)resizeSubviewsWithOldSize:(NSSize)oldSize
++{
++	NSSize size = self.bounds.size;
++	CGFloat width = fmin(_titleWidth, size.width);
++	CGFloat labelHeight = fmin(_label.intrinsicContentSize.height, size.height);
++	_label.frame = NSMakeRect(0, (size.height - labelHeight) / 2, width, labelHeight);
++	_popup.frame = NSMakeRect(width, 0, size.width - width, size.height);
++}
++
++- (BOOL)isEnabled { return _popup.enabled; }
++- (void)setEnabled:(BOOL)enabled { _popup.enabled = enabled; }
++- (NSString *)carbonTitle { return _label.stringValue; }
++- (MenuRef)carbonMenu { return _carbonMenu; }
++- (int32_t)carbonMaximum { return _carbonMenu ? CountMenuItems(_carbonMenu) : 0; }
++
++- (int32_t)carbonValue
++{
++	int32_t maximum = self.carbonMaximum;
++	if (!maximum) return 0;
++	NSInteger index = _popup.indexOfSelectedItem;
++	return index >= 0 && index < maximum ? (int32_t)index + 1 : 1;
++}
++
++- (void)refreshItems
++{
++	int32_t selection = self.carbonValue;
++	int32_t count = self.carbonMaximum;
++	[_popup removeAllItems];
++	for (int32_t index = 1; index <= count; index++) {
++		MenuItemAttributes attributes = 0;
++		GetMenuItemAttributes(_carbonMenu, index, &attributes);
++		if (attributes & kMenuItemAttrSeparator) {
++			[_popup.menu addItem:[NSMenuItem separatorItem]];
++			continue;
++		}
++		CFStringRef title = NULL;
++		CopyMenuItemTextAsCFString(_carbonMenu, index, &title);
++		NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:(NSString *)title ?: @""
++			action:NULL keyEquivalent:@""];
++		item.enabled = IsMenuItemEnabled(_carbonMenu, index);
++		[_popup.menu addItem:item];
++		[item release];
++		if (title) CFRelease(title);
++	}
++	if (selection) [_popup selectItemAtIndex:selection - 1];
++}
++
++- (void)setCarbonMenu:(MenuRef)menu
++{
++	if (menu != _carbonMenu) {
++		if (menu) CFRetain(menu);
++		if (_carbonMenu) CFRelease(_carbonMenu);
++		_carbonMenu = menu;
++		[_popup removeAllItems];
++	}
++	[self refreshItems];
++}
++
++- (void)setCarbonValue:(int32_t)value
++{
++	if (value < 1 || value > self.carbonMaximum) return;
++	[self refreshItems];
++	[_popup selectItemAtIndex:value - 1];
++}
++
++- (NSSize)carbonBestSize
++{
++	[self refreshItems];
++	NSSize size = _popup.cell.cellSize;
++	size.width = _variableWidth ? size.width + _titleWidth : NSWidth(self.bounds);
++	return size;
++}
++
++- (void)willOpen:(NSNotification *)notification { [self refreshItems]; }
++
++- (void)selectionChanged:(id)sender
++{
++	send_carbon_control_hit(self, kControlMenuPart);
++}
++@end
++
+ static UInt32 carbon_modifiers(NSEventModifierFlags flags)
+ {
+ 	UInt32 modifiers = 0;
+@@ -168,6 +513,71 @@ static UInt32 carbon_modifiers(NSEventModifierFlags flags)
+ 	return modifiers;
+ }
+ 
++@interface Mac32CarbonSlider : NSSlider
++@property g32 carbonAction;
++@property int32_t carbonValue;
++@property int32_t reportedValue;
++@end
++
++@implementation Mac32CarbonSlider
++- (int32_t)carbonValue { return (int32_t)llround(self.doubleValue); }
++
++- (void)reportValueChange
++{
++	int32_t value = self.carbonValue;
++	if (value == self.reportedValue) return;
++	self.reportedValue = value;
++	EventTargetRef target = w_GetControlEventTarget(self);
++	EventRef event = target ? create_carbon_control_event(self, kEventControlValueFieldChanged, GetCurrentEventTime()) : NULL;
++	if (!event) return;
++	SendEventToEventTarget(event, target);
++	ReleaseEvent(event);
++}
++
++- (void)setCarbonValue:(int32_t)value
++{
++	self.doubleValue = fmin(self.maxValue, fmax(self.minValue, value));
++	[self reportValueChange];
++}
++
++- (void)sliderMoved:(id)sender
++{
++	[self reportValueChange];
++	if (self.carbonAction)
++		gcall(self.carbonAction, 2, hobj_wrap(self), (uint32_t)kControlIndicatorPart);
++}
++
++- (void)mouseDown:(NSEvent *)source
++{
++	if (!self.enabled) return;
++	EventTargetRef target = w_GetControlEventTarget(self);
++	EventRef event = target ? create_carbon_control_event(self, kEventControlTrack, source.timestamp) : NULL;
++	ControlPartCode part = kControlNoPart;
++	OSStatus status = eventNotHandledErr;
++	if (event) {
++		NSPoint local = [self convertPoint:source.locationInWindow fromView:nil];
++		CGFloat top = self.flipped ? local.y - NSMinY(self.bounds) : NSMaxY(self.bounds) - local.y;
++		CGFloat left = local.x - NSMinX(self.bounds);
++		Point location = {(SInt16)fmin(INT16_MAX, fmax(INT16_MIN, top)),
++				  (SInt16)fmin(INT16_MAX, fmax(INT16_MIN, left))};
++		UInt32 modifiers = carbon_modifiers(source.modifierFlags);
++		g32 action = self.carbonAction;
++		SetEventParameter(event, kEventParamMouseLocation, typeQDPoint, sizeof location, &location);
++		SetEventParameter(event, kEventParamKeyModifiers, typeUInt32, sizeof modifiers, &modifiers);
++		SetEventParameter(event, kEventParamControlAction, typeControlActionUPP, sizeof action, &action);
++		status = SendEventToEventTarget(event, target);
++		if (status == noErr)
++			GetEventParameter(event, kEventParamControlPart, typeControlPartCode, NULL, sizeof part, NULL, &part);
++		ReleaseEvent(event);
++	}
++	if (status == eventNotHandledErr) {
++		[super mouseDown:source];
++		part = kControlIndicatorPart;
++	}
++	if (part != kControlNoPart) send_carbon_control_hit(self, part);
++}
++@end
++
+ static NSEvent *forward_carbon_key(NSEvent *source)
+ {
+ 	NSWindow *window = source.window ?: NSApp.keyWindow;
+@@ -238,16 +648,18 @@ static NSWindowStyleMask window_style(uint32_t window_class, uint32_t attributes
+ 	return style;
+ }
+ 
+-static OSStatus w_HIWindowCreate(uint32_t window_class, const int32_t *attributes,
+-	const void *definition, uint32_t space, const struct hi_rect32 *bounds, void **out_window)
++static OSStatus create_carbon_window(uint32_t window_class, uint32_t mask,
++	const struct hi_rect32 *bounds, void **out_window)
+ {
+ 	if (!bounds || !out_window) return paramErr;
+ 	if (bounds->width < 0 || bounds->height < 0) return paramErr;
+-	if (definition || space != kHICoordSpace72DPIGlobal) return unimpErr;
+-	uint32_t mask = window_attribute_mask(attributes);
+-	Mac32CarbonWindow *window = [[Mac32CarbonWindow alloc] initWithContentRect:screen_rect(*bounds)
++	NSRect content = screen_rect(*bounds);
++	Mac32CarbonWindow *window = [[Mac32CarbonWindow alloc] initWithContentRect:content
+ 		styleMask:window_style(window_class, mask) backing:NSBackingStoreBuffered defer:NO];
+ 	if (!window) return memFullErr;
++	// AppKit can reposition a new window that starts under the menu bar.
++	// Carbon callers read these initial bounds back before placing the window.
++	[window setFrame:[window frameRectForContentRect:content] display:NO];
+ 	window.carbonClass = window_class;
+ 	window.carbonAttributes = mask;
+ 	window.releasedWhenClosed = NO;
+@@ -257,6 +669,42 @@ static OSStatus w_HIWindowCreate(uint32_t window_class, const int32_t *attribute
+ 	return noErr;
+ }
+ 
++static OSStatus w_HIWindowCreate(uint32_t window_class, const int32_t *attributes,
++	const void *definition, uint32_t space, const struct hi_rect32 *bounds, void **out_window)
++{
++	if (!bounds || !out_window || bounds->width < 0 || bounds->height < 0) return paramErr;
++	if (definition || space != kHICoordSpace72DPIGlobal) return unimpErr;
++	return create_carbon_window(window_class, window_attribute_mask(attributes), bounds, out_window);
++}
++
++static void t_CreateNewWindow(uint32_t *args, struct hres *r)
++{
++	if (!A(3)) { RET(paramErr); return; }
++	g32 *out = G2H(A(3));
++	if (!A(2)) { *out = 0; RET(paramErr); return; }
++	// Carbon Rect uses signed edges, in top/left/bottom/right order.
++	_Static_assert(sizeof(Rect) == 8, "Carbon Rect must have four 16-bit edges");
++	Rect rect;
++	memcpy(&rect, G2H(A(2)), sizeof rect);
++	const struct hi_rect32 bounds = {
++		rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
++	};
++	const uint32_t window_class = A(0), attributes = A(1);
++	__block void *window = NULL;
++	__block OSStatus status;
++	void (^create)(void) = ^{
++		void *result = NULL;
++		status = create_carbon_window(window_class, attributes, &bounds, &result);
++		window = result;
++	};
++	if (NSThread.isMainThread) create();
++	else dispatch_sync(dispatch_get_main_queue(), create);
++	*out = status == noErr ? hobj_wrap(window) : 0;
++	LOG("Carbon: CreateNewWindow class %u attributes %#x Rect {%d,%d,%d,%d} -> %d\n",
++	    window_class, attributes, rect.top, rect.left, rect.bottom, rect.right, (int)status);
++	RET(status);
++}
++
+ static OSStatus w_HIWindowGetBounds(void *handle, uint32_t region, uint32_t space,
+ 	struct hi_rect32 *bounds)
+ {
+@@ -281,8 +729,11 @@ static OSStatus w_GetWindowBounds(void *handle, uint32_t region, Rect *out_bound
+ 	if (!out_bounds) return paramErr;
+ 	struct hi_rect32 bounds;
+ 	OSStatus status = w_HIWindowGetBounds(handle, region, kHICoordSpace72DPIGlobal, &bounds);
+-	if (status == noErr)
++	if (status == noErr) {
+ 		*out_bounds = (Rect){bounds.y, bounds.x, bounds.y + bounds.height, bounds.x + bounds.width};
++		LOG("Carbon: GetWindowBounds region %u = {%d,%d,%d,%d}\n",
++		    region, out_bounds->top, out_bounds->left, out_bounds->bottom, out_bounds->right);
++	}
+ 	return status;
+ }
+ 
+@@ -298,6 +749,74 @@ static OSStatus w_HIWindowSetBounds(void *handle, uint32_t region, uint32_t spac
+ 	return noErr;
+ }
+ 
++static OSStatus w_TransitionWindow(id handle, uint32_t effect, uint32_t action, const Rect *bounds)
++{
++	if (action != kWindowResizeTransitionAction ||
++	    (effect != kWindowSlideTransitionEffect && effect != kWindowZoomTransitionEffect))
++		return unimpErr;
++	if (!bounds) return paramErr;
++	Rect rect;
++	memcpy(&rect, bounds, sizeof rect);
++	const struct hi_rect32 frame = {rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top};
++	__block OSStatus status;
++	void (^resize)(void) = ^{
++		status = w_HIWindowSetBounds(handle, kWindowStructureRgn, kHICoordSpace72DPIGlobal, &frame);
++	};
++	if (NSThread.isMainThread) resize();
++	else dispatch_sync(dispatch_get_main_queue(), resize);
++	LOG("Carbon: TransitionWindow resize effect %u Rect {%d,%d,%d,%d} -> %d\n",
++	    effect, rect.top, rect.left, rect.bottom, rect.right, (int)status);
++	return status;
++}
++
++static OSStatus w_RepositionWindow(id handle, id parent, uint32_t method)
++{
++	if (method != kWindowAlertPositionOnMainScreen) return unimpErr;
++	NSWindow *window = cocoa_window(handle);
++	if (!window) return paramErr;
++	__block OSStatus status = paramErr;
++	void (^position)(void) = ^{
++		NSScreen *screen = NSScreen.screens.firstObject;
++		if (!screen) return;
++		NSRect area = screen.visibleFrame;
++		NSSize size = window.frame.size;
++		NSPoint origin = NSMakePoint(
++			NSMinX(area) + fmax(0, (NSWidth(area) - size.width) / 2),
++			NSMaxY(area) - size.height - fmax(0, (NSHeight(area) - size.height) / 3));
++		[window setFrameOrigin:origin];
++		LOG("Carbon: RepositionWindow alert at %.0f,%.0f, size %.0fx%.0f\n",
++		    origin.x, origin.y, size.width, size.height);
++		status = noErr;
++	};
++	if (NSThread.isMainThread) position();
++	else dispatch_sync(dispatch_get_main_queue(), position);
++	return status;
++}
++
++static OSStatus w_RunAppModalLoopForWindow(id handle)
++{
++	if (!NSThread.isMainThread) return paramErr;
++	NSWindow *window = cocoa_window(handle);
++	if (!window) return paramErr;
++	if (!window.visible || NSApp.modalWindow == window) return windowWrongStateErr;
++	[window retain];
++	LOG("Carbon: entering Cocoa app-modal loop\n");
++	[NSApp runModalForWindow:window];
++	[window release];
++	LOG("Carbon: left Cocoa app-modal loop\n");
++	return noErr;
++}
++
++static OSStatus w_QuitAppModalLoopForWindow(id handle)
++{
++	if (!NSThread.isMainThread) return paramErr;
++	NSWindow *window = cocoa_window(handle);
++	if (!window) return paramErr;
++	if (NSApp.modalWindow != window) return windowWrongStateErr;
++	[NSApp stopModal];
++	return noErr;
++}
++
+ static OSStatus w_SetWindowTitleWithCFString(void *handle, CFStringRef title)
+ {
+ 	NSWindow *window = cocoa_window(handle);
+@@ -306,6 +825,44 @@ static OSStatus w_SetWindowTitleWithCFString(void *handle, CFStringRef title)
+ 	return noErr;
+ }
+ 
++static OSStatus w_SetWindowDefaultButton(id handle, id control)
++{
++	NSWindow *window = cocoa_window(handle);
++	if (!window) return paramErr;
++	if (control && ![control isKindOfClass:[NSButton class]]) return controlHandleInvalidErr;
++	NSButton *button = control;
++	__block OSStatus status = paramErr;
++	void (^set_default)(void) = ^{
++		if (button && button.window != window) return;
++		window.defaultButtonCell = button.cell;
++		status = noErr;
++	};
++	if (NSThread.isMainThread) set_default();
++	else dispatch_sync(dispatch_get_main_queue(), set_default);
++	if (status == noErr)
++		LOG("Carbon: SetWindowDefaultButton %s\n", button ? "assigned Cocoa button cell" : "cleared");
++	return status;
++}
++
++static OSStatus w_SetWindowCancelButton(id handle, id control)
++{
++	if (![handle isKindOfClass:[Mac32CarbonWindow class]]) return paramErr;
++	if (control && ![control isKindOfClass:[NSButton class]]) return controlHandleInvalidErr;
++	Mac32CarbonWindow *window = handle;
++	NSButton *button = control;
++	__block OSStatus status = paramErr;
++	void (^set_cancel)(void) = ^{
++		if (button && button.window != window) return;
++		window.carbonCancelButton = button;
++		status = noErr;
++	};
++	if (NSThread.isMainThread) set_cancel();
++	else dispatch_sync(dispatch_get_main_queue(), set_cancel);
++	if (status == noErr)
++		LOG("Carbon: SetWindowCancelButton %s\n", button ? "assigned Cocoa button for Escape" : "cleared");
++	return status;
++}
++
+ static void w_SelectWindow(void *handle) { [cocoa_window(handle) makeKeyAndOrderFront:nil]; }
+ static Boolean w_IsWindowVisible(void *handle) { return cocoa_window(handle).visible; }
+ static Boolean w_IsWindowActive(void *handle) { return cocoa_window(handle).keyWindow; }
+@@ -399,6 +956,356 @@ static NSView *cocoa_view(id object)
+ 	return [object isKindOfClass:[NSView class]] ? object : nil;
+ }
+ 
++static NSControl *focused_control(NSWindow *window)
++{
++	NSResponder *responder = window.firstResponder;
++	if ([responder isKindOfClass:[NSControl class]]) return (NSControl *)responder;
++	if ([responder isKindOfClass:[NSTextView class]]) {
++		NSTextView *editor = (NSTextView *)responder;
++		id owner = editor.delegate;
++		// AppKit uses the window's shared field editor as first responder.
++		if (editor.isFieldEditor && [owner isKindOfClass:[NSControl class]] &&
++		    [(NSControl *)owner currentEditor] == editor)
++			return owner;
++	}
++	return nil;
++}
++
++static OSStatus w_GetKeyboardFocus(id handle, id *out_control)
++{
++	if (!out_control) return paramErr;
++	*out_control = nil;
++	__block OSStatus status = paramErr;
++	void (^read)(void) = ^{
++		NSWindow *window = cocoa_window(handle);
++		if (!window) return;
++		*out_control = focused_control(window);
++		status = noErr;
++	};
++	if (NSThread.isMainThread) read();
++	else dispatch_sync(dispatch_get_main_queue(), read);
++	return status;
++}
++
++static OSStatus w_SetKeyboardFocus(id handle, id control, int16_t part)
++{
++	__block OSStatus status = paramErr;
++	void (^focus)(void) = ^{
++		NSWindow *window = cocoa_window(handle);
++		if (!window) return;
++		status = errCouldntSetFocus;
++		if (![control isKindOfClass:[NSControl class]]) return;
++		NSControl *view = control;
++		if (view.window != window) return;
++		if (part == kControlFocusNoPart) {
++			if (focused_control(window) != view || [window makeFirstResponder:nil]) status = noErr;
++			return;
++		}
++		if (part != kControlFocusNextPart && part != kControlFocusPrevPart &&
++		    !(part == kControlEditTextPart && [view isKindOfClass:[Mac32CarbonEditText class]]))
++			return;
++		if (!view.enabled || view.hiddenOrHasHiddenAncestor || !view.acceptsFirstResponder) return;
++		if ([window makeFirstResponder:view] && focused_control(window) == view) status = noErr;
++	};
++	if (NSThread.isMainThread) focus();
++	else dispatch_sync(dispatch_get_main_queue(), focus);
++	LOG("Carbon: SetKeyboardFocus part %d -> %d\n", part, (int)status);
++	return status;
++}
++
++static BOOL is_cocoa_root_control(id handle)
++{
++	NSView *view = cocoa_view(handle);
++	return view && view.window.contentView == view;
++}
++
++static CFStringRef w_HIObjectCopyClassID(id handle)
++{
++	if (!handle) return NULL;
++	NSView *view = cocoa_view(handle);
++	if (!view) return HIObjectCopyClassID((HIObjectRef)handle);
++	// Cocoa-backed views are not native HIObjects despite their guest API.
++	CFStringRef class_id = kHIViewClassID;
++	if ([view isKindOfClass:[Mac32CarbonCheckBox class]])
++		class_id = kHICheckBoxClassID;
++	else if ([view isKindOfClass:[Mac32CarbonBevelButton class]])
++		class_id = kHIBevelButtonClassID;
++	else if ([view isKindOfClass:[Mac32CarbonRoundButton class]])
++		class_id = kHIRoundButtonClassID;
++	else if ([view isKindOfClass:[Mac32CarbonButton class]])
++		class_id = kHIPushButtonClassID;
++	else if ([view isKindOfClass:[Mac32CarbonUserPane class]])
++		class_id = kHIUserPaneClassID;
++	else if ([view isKindOfClass:[Mac32CarbonStaticText class]])
++		class_id = kHIStaticTextViewClassID;
++	else if ([view isKindOfClass:[Mac32CarbonEditText class]])
++		class_id = kHITextFieldClassID;
++	else if ([view isKindOfClass:[Mac32CarbonTabs class]])
++		class_id = kHITabbedViewClassID;
++	else if ([view isKindOfClass:[Mac32CarbonGroupBox class]])
++		class_id = kHIGroupBoxClassID;
++	else if ([view isKindOfClass:[Mac32CarbonSeparator class]])
++		class_id = kHIVisualSeparatorClassID;
++	else if ([view isKindOfClass:[Mac32CarbonChasingArrows class]])
++		class_id = kHIChasingArrowsClassID;
++	else if ([view isKindOfClass:[Mac32CarbonPopup class]])
++		class_id = kHIPopupButtonClassID;
++	else if ([view isKindOfClass:[Mac32CarbonSlider class]])
++		class_id = kHISliderClassID;
++	LOG("Carbon: HIObjectCopyClassID(%s%s) -> %s\n", view.className.UTF8String,
++	    is_cocoa_root_control(view) ? ", window content" : "", [(NSString *)class_id UTF8String]);
++	return CFRetain(class_id);
++}
++
++static OSStatus w_GetControlKind(id handle, ControlKind *kind)
++{
++	_Static_assert(sizeof(ControlKind) == 8, "ControlKind must contain two 32-bit codes");
++	if (!kind) return paramErr;
++	NSView *view = cocoa_view(handle);
++	if (!view) return controlHandleInvalidErr;
++	// GetRootControl exposes the Cocoa content view. Report it as a
++	// container, not an editable or static text control.
++	OSType type;
++	if (is_cocoa_root_control(view)) {
++		type = 'root';
++		LOG("Carbon: GetControlKind identified a Cocoa-backed root control (appl/root)\n");
++	} else if ([view isKindOfClass:[Mac32CarbonCheckBox class]]) {
++		type = kControlKindCheckBox;
++	} else if ([view isKindOfClass:[Mac32CarbonBevelButton class]]) {
++		type = kControlKindBevelButton;
++	} else if ([view isKindOfClass:[Mac32CarbonRoundButton class]]) {
++		type = kControlKindRoundButton;
++	} else if ([view isKindOfClass:[Mac32CarbonButton class]]) {
++		type = 'push';
++	} else if ([view isKindOfClass:[Mac32CarbonUserPane class]]) {
++		type = kControlKindUserPane;
++	} else if ([view isKindOfClass:[Mac32CarbonStaticText class]]) {
++		type = kControlKindStaticText;
++	} else if ([view isKindOfClass:[Mac32CarbonEditText class]]) {
++		type = kControlKindEditUnicodeText;
++	} else if ([view isKindOfClass:[Mac32CarbonTabs class]]) {
++		type = kControlKindTabs;
++	} else if ([view isKindOfClass:[Mac32CarbonGroupBox class]]) {
++		type = kControlKindGroupBox;
++	} else if ([view isKindOfClass:[Mac32CarbonSeparator class]]) {
++		type = kControlKindSeparator;
++	} else if ([view isKindOfClass:[Mac32CarbonChasingArrows class]]) {
++		type = kControlKindChasingArrows;
++	} else if ([view isKindOfClass:[Mac32CarbonPopup class]]) {
++		type = kControlKindPopupButton;
++	} else if ([view isKindOfClass:[Mac32CarbonSlider class]]) {
++		type = kControlKindSlider;
++	} else return unimpErr;
++	const ControlKind result = {kControlKindSignatureApple, type};
++	memcpy(kind, &result, sizeof result);
++	return noErr;
++}
++
++// GRID snapshots value, minimum, and maximum even for its root container.
++// A container has no numeric range or value. Do not treat it as a slider or
++// invent numeric state for unrelated Cocoa controls.
++static int32_t root_control_scalar(id handle, const char *field)
++{
++	if (is_cocoa_root_control(handle))
++		LOG("Carbon: root control %s = 0 (container has no numeric state)\n", field);
++	else if (handle)
++		LOG("Carbon: numeric %s not implemented for non-root control\n", field);
++	return 0;
++}
++
++static int32_t w_GetControl32BitValue(id handle)
++{
++	if ([handle isKindOfClass:[Mac32CarbonSlider class]]) return [(Mac32CarbonSlider *)handle carbonValue];
++	if ([handle isKindOfClass:[Mac32CarbonPopup class]]) return [(Mac32CarbonPopup *)handle carbonValue];
++	if ([handle isKindOfClass:[Mac32CarbonTabs class]]) return 0;
++	if (![handle isKindOfClass:[Mac32CarbonCheckBox class]]) return root_control_scalar(handle, "value");
++	return [(Mac32CarbonCheckBox *)handle carbonValue];
++}
++
++static void w_SetControl32BitValue(id handle, int32_t value)
++{
++	if ([handle isKindOfClass:[Mac32CarbonSlider class]]) {
++		Mac32CarbonSlider *slider = handle;
++		void (^change)(void) = ^{ slider.carbonValue = value; };
++		if (NSThread.isMainThread) change();
++		else dispatch_sync(dispatch_get_main_queue(), change);
++		return;
++	}
++	if ([handle isKindOfClass:[Mac32CarbonPopup class]]) {
++		Mac32CarbonPopup *popup = handle;
++		void (^select_item)(void) = ^{ popup.carbonValue = value; };
++		if (NSThread.isMainThread) select_item();
++		else dispatch_sync(dispatch_get_main_queue(), select_item);
++		return;
++	}
++	if (![handle isKindOfClass:[Mac32CarbonCheckBox class]]) {
++		if (handle) LOG("Carbon: SetControl32BitValue unsupported for this control\n");
++		return;
++	}
++	if (value < kControlCheckBoxUncheckedValue || value > kControlCheckBoxMixedValue) return;
++	Mac32CarbonCheckBox *checkbox = handle;
++	void (^set_value)(void) = ^{
++		checkbox.carbonValue = value;
++		LOG("Carbon: SetControl32BitValue(checkbox) = %d\n", checkbox.carbonValue);
++	};
++	if (NSThread.isMainThread) set_value();
++	else dispatch_sync(dispatch_get_main_queue(), set_value);
++}
++
++static int32_t w_GetControl32BitMinimum(id handle)
++{
++	if ([handle isKindOfClass:[Mac32CarbonSlider class]]) return (int32_t)[(NSSlider *)handle minValue];
++	if ([handle isKindOfClass:[Mac32CarbonPopup class]]) return [(Mac32CarbonPopup *)handle carbonMaximum] ? 1 : 0;
++	if ([handle isKindOfClass:[Mac32CarbonTabs class]]) return 0;
++	if ([handle isKindOfClass:[Mac32CarbonCheckBox class]]) return kControlCheckBoxUncheckedValue;
++	return root_control_scalar(handle, "minimum");
++}
++
++static int32_t w_GetControl32BitMaximum(id handle)
++{
++	if ([handle isKindOfClass:[Mac32CarbonSlider class]]) return (int32_t)[(NSSlider *)handle maxValue];
++	if ([handle isKindOfClass:[Mac32CarbonPopup class]]) return [(Mac32CarbonPopup *)handle carbonMaximum];
++	if ([handle isKindOfClass:[Mac32CarbonTabs class]]) return [(Mac32CarbonTabs *)handle carbonMaximum];
++	if ([handle isKindOfClass:[Mac32CarbonCheckBox class]]) return kControlCheckBoxMixedValue;
++	return root_control_scalar(handle, "maximum");
++}
++
++static void w_SetControl32BitMaximum(id handle, int32_t maximum)
++{
++	if (![handle isKindOfClass:[Mac32CarbonTabs class]]) {
++		if (handle) LOG("Carbon: SetControl32BitMaximum unsupported for %s\n", [handle className].UTF8String);
++		return;
++	}
++	if (maximum < 0) return;
++	// GRID increases the range before providing the tab contents via SetControlData.
++	[(Mac32CarbonTabs *)handle setCarbonMaximum:maximum];
++	LOG("Carbon: SetControl32BitMaximum(tabs) = %d\n", maximum);
++}
++
++static g32 w_GetControlAction(id handle)
++{
++	return [handle isKindOfClass:[Mac32CarbonSlider class]] ? [(Mac32CarbonSlider *)handle carbonAction] : 0;
++}
++
++static void w_SetControlAction(id handle, g32 action)
++{
++	if ([handle isKindOfClass:[Mac32CarbonSlider class]]) [(Mac32CarbonSlider *)handle setCarbonAction:action];
++}
++
++static Boolean w_IsControlEnabled(id handle)
++{
++	NSView *view = cocoa_view(handle);
++	if ([view isKindOfClass:[NSControl class]]) return [(NSControl *)view isEnabled];
++	if ([view isKindOfClass:[Mac32CarbonTabs class]] ||
++	    [view isKindOfClass:[Mac32CarbonGroupBox class]] ||
++	    [view isKindOfClass:[Mac32CarbonSeparator class]] ||
++	    [view isKindOfClass:[Mac32CarbonChasingArrows class]]) return true;
++	// A window's root is a container, not an independently disabled widget.
++	Boolean root = is_cocoa_root_control(view);
++	if (root) LOG("Carbon: IsControlEnabled(root) = 1\n");
++	return root;
++}
++
++static OSStatus set_control_enabled(id handle, BOOL enabled)
++{
++	NSView *view = cocoa_view(handle);
++	if (!view) return controlHandleInvalidErr;
++	if (![view isKindOfClass:[NSControl class]]) return unimpErr;
++	NSControl *control = (NSControl *)view;
++	void (^update)(void) = ^{
++		control.enabled = enabled;
++		const char *operation = enabled ? "EnableControl" : "DisableControl";
++		LOG("Carbon: %s Cocoa control enabled = %u\n", operation, (unsigned)control.enabled);
++		const char *trace = getenv("MAC32_TRACE_CARBON_ALERT");
++		if (trace && !strcmp(trace, "1") && [control isKindOfClass:[NSButton class]])
++			LOG("Carbon: %s button: %s\n", operation, [(NSButton *)control title].UTF8String);
++	};
++	if (NSThread.isMainThread) update();
++	else dispatch_sync(dispatch_get_main_queue(), update);
++	return noErr;
++}
++
++static OSStatus w_DisableControl(id handle) { return set_control_enabled(handle, NO); }
++static OSStatus w_EnableControl(id handle) { return set_control_enabled(handle, YES); }
++
++static Boolean w_IsControlVisible(id handle)
++{
++	NSView *view = cocoa_view(handle);
++	Boolean visible = view && !view.hiddenOrHasHiddenAncestor;
++	if (is_cocoa_root_control(view)) LOG("Carbon: IsControlVisible(root) = %u\n", visible);
++	return visible;
++}
++
++static OSStatus w_SetControlDragTrackingEnabled(id handle, Boolean tracks)
++{
++	NSView *view = cocoa_view(handle);
++	// AppKit drag destinations are independent of Carbon drag tracking.
++	// Without a Carbon drag dispatcher, tracking is already off for these views.
++	OSStatus status = !view ? controlHandleInvalidErr : tracks ? unimpErr : noErr;
++	const char *control = handle ? [handle className].UTF8String : "NULL";
++	LOG("Carbon: SetControlDragTrackingEnabled(%s, %u) -> %d\n",
++	    control, (unsigned)tracks, (int)status);
++	return status;
++}
++
++static OSStatus w_SetControlTitleWithCFString(id handle, NSString *title)
++{
++	NSView *view = cocoa_view(handle);
++	if (!view) return controlHandleInvalidErr;
++	if (![title isKindOfClass:[NSString class]]) return paramErr;
++	if (![view isKindOfClass:[NSButton class]]) return unimpErr;
++	NSButton *button = (NSButton *)view;
++	NSString *copy = [title copy];
++	void (^set_title)(void) = ^{ button.title = copy; };
++	if (NSThread.isMainThread) set_title();
++	else dispatch_sync(dispatch_get_main_queue(), set_title);
++	LOG("Carbon: SetControlTitleWithCFString(button), length %lu\n", (unsigned long)copy.length);
++	const char *trace = getenv("MAC32_TRACE_CARBON_ALERT");
++	if (trace && !strcmp(trace, "1"))
++		LOG("Carbon: updated push button title: %s\n", copy.UTF8String);
++	[copy release];
++	return noErr;
++}
++
++static void t_CopyControlTitleAsCFString(uint32_t *args, struct hres *r)
++{
++	if (!A(1)) { RET(paramErr); return; }
++	g32 *out = G2H(A(1));
++	*out = 0;
++	NSView *view = cocoa_view(hobj_unwrap(A(0)));
++	if (!view) { RET(controlHandleInvalidErr); return; }
++
++	NSString *title;
++	if (is_cocoa_root_control(view)) {
++		// The container has no title of its own. The enclosing window's
++		// caption is a different Carbon property.
++		title = @"";
++		LOG("Carbon: CopyControlTitleAsCFString(root) returned an empty title\n");
++	} else if ([view isKindOfClass:[NSButton class]]) {
++		title = [(NSButton *)view title] ?: @"";
++	} else if ([view isKindOfClass:[Mac32CarbonStaticText class]]) {
++		title = [(NSTextField *)view stringValue];
++	} else if ([view isKindOfClass:[Mac32CarbonGroupBox class]]) {
++		title = [(NSBox *)view title];
++	} else if ([view isKindOfClass:[Mac32CarbonPopup class]]) {
++		title = [(Mac32CarbonPopup *)view carbonTitle];
++	} else if ([view isKindOfClass:[Mac32CarbonUserPane class]] ||
++		   [view isKindOfClass:[Mac32CarbonTabs class]] ||
++		   [view isKindOfClass:[Mac32CarbonSeparator class]] ||
++		   [view isKindOfClass:[Mac32CarbonChasingArrows class]] ||
++		   [view isKindOfClass:[Mac32CarbonSlider class]]) {
++		title = @"";
++	} else {
++		RET(unimpErr);
++		return;
++	}
++
++	CFStringRef copy = CFStringCreateCopy(NULL, (__bridge CFStringRef)title);
++	if (!copy) { RET(memFullErr); return; }
++	*out = hobj_wrap((void *)copy); // transfer the +1 reference to the guest
++	RET(noErr);
++}
++
+ static BOOL same_control_id(ControlID lhs, ControlID rhs)
+ {
+ 	return lhs.signature == rhs.signature && lhs.id == rhs.id;
+@@ -449,6 +1356,29 @@ static OSStatus w_HIViewSetID(id handle, uint32_t signature, int32_t id_number)
+ 	return noErr;
+ }
+ 
++static char control_command_id_key;
++
++static OSStatus w_SetControlCommandID(id handle, uint32_t command_id)
++{
++	NSView *view = cocoa_view(handle);
++	if (!view) return controlHandleInvalidErr;
++	objc_setAssociatedObject(view, &control_command_id_key, command_id ? @(command_id) : nil,
++				 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++	LOG("Carbon: SetControlCommandID = 0x%08x\n", command_id);
++	return noErr;
++}
++
++static OSStatus w_GetControlCommandID(id handle, uint32_t *out_command_id)
++{
++	if (!out_command_id) return paramErr;
++	NSView *view = cocoa_view(handle);
++	if (!view) return controlHandleInvalidErr;
++	NSNumber *stored = objc_getAssociatedObject(view, &control_command_id_key);
++	const uint32_t command_id = stored.unsignedIntValue;
++	memcpy(out_command_id, &command_id, sizeof command_id);
++	return noErr;
++}
++
+ static OSStatus w_HIGrowBoxViewSetTransparent(id handle, Boolean transparent)
+ {
+ 	// AppKit resizes from the window border and has no separate grow-box view.
+@@ -463,10 +1393,47 @@ static OSStatus w_HIViewSetVisible(id handle, Boolean visible)
+ 	return noErr;
+ }
+ 
++static Boolean w_HIViewIsLatentlyVisible(id handle)
++{
++	NSView *view = cocoa_view(handle);
++	Boolean visible = view && !view.hidden;
++	LOG("Carbon: HIViewIsLatentlyVisible = %u\n", (unsigned)visible);
++	return visible;
++}
++
+ static NSWindow *w_HIViewGetWindow(id handle) { return cocoa_view(handle).window; }
+ static NSView *w_HIViewGetSuperview(id handle) { return cocoa_view(handle).superview; }
+ static NSView *w_HIViewGetFirstSubview(id handle) { return cocoa_view(handle).subviews.lastObject; }
+ 
++static char carbon_tab_page_key;
++
++static OSErr w_GetIndexedSubControl(id handle, uint16_t index, id *out_control)
++{
++	if (!out_control) return paramErr;
++	*out_control = nil;
++	NSView *view = cocoa_view(handle);
++	if (!view) return controlHandleInvalidErr;
++	if ([view isKindOfClass:[NSControl class]] || [view isKindOfClass:[Mac32CarbonSeparator class]])
++		return errControlIsNotEmbedder;
++
++	void (^find)(void) = ^{
++		NSView *container = [view isKindOfClass:[NSBox class]] ? [(NSBox *)view contentView] : view;
++		BOOL tabs = [view isKindOfClass:[Mac32CarbonTabs class]];
++		unsigned count = 0;
++		for (NSView *child in container.subviews) {
++			// NSTabView has its own tab buttons; Carbon only enumerates its pages.
++			if (tabs && !objc_getAssociatedObject(child, &carbon_tab_page_key)) continue;
++			if (++count == index) *out_control = child;
++		}
++		LOG("Carbon: GetIndexedSubControl(%s) index %u of %lu -> %s\n",
++		    view.className.UTF8String, (unsigned)index, (unsigned long)count,
++		    *out_control ? [*out_control className].UTF8String : "none");
++	};
++	if (NSThread.isMainThread) find();
++	else dispatch_sync(dispatch_get_main_queue(), find);
++	return *out_control ? noErr : paramErr;
++}
++
+ static OSStatus w_HIViewGetBounds(id handle, struct hi_rect32 *bounds)
+ {
+ 	NSView *view = cocoa_view(handle);
+@@ -501,6 +1468,8 @@ static OSStatus w_HIViewAddSubview(id parent_handle, id child_handle)
+ 	NSView *child = cocoa_view(child_handle);
+ 	if (!parent || !child || [parent isDescendantOf:child]) return paramErr;
+ 	[parent addSubview:child];
++	if ([parent isKindOfClass:[Mac32CarbonTabs class]])
++		objc_setAssociatedObject(child, &carbon_tab_page_key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+ 	return noErr;
+ }
+ 
+@@ -518,6 +1487,652 @@ static CGFloat view_frame_y(NSView *view, CGFloat y, CGFloat height)
+ 	return !parent || parent.flipped ? y : NSMaxY(parent.bounds) - y - height;
+ }
+ 
++static OSStatus w_CreateTabsControl(id handle, const Rect *bounds, uint16_t size,
++	uint16_t direction, uint16_t count, const void *entries, id *out_control)
++{
++	if (!out_control) return paramErr;
++	*out_control = nil;
++	if (!bounds || (count && !entries)) return paramErr;
++	// GRID creates an empty north-facing control before adding its pages.
++	if (size != kControlTabSizeLarge || direction != kControlTabDirectionNorth || count)
++		return unimpErr;
++	Rect rect;
++	memcpy(&rect, bounds, sizeof rect);
++	CGFloat width = rect.right - rect.left, height = rect.bottom - rect.top;
++	if (width < 0 || height < 0) return paramErr;
++	__block Mac32CarbonTabs *tabs = nil;
++	void (^create)(void) = ^{
++		NSView *parent = cocoa_window(handle).contentView;
++		if (!parent) return;
++		CGFloat y = parent.flipped ? rect.top : NSMaxY(parent.bounds) - rect.top - height;
++		tabs = [[Mac32CarbonTabs alloc] initWithFrame:NSMakeRect(rect.left, y, width, height)];
++		tabs.tabViewType = NSTopTabsBezelBorder;
++		[parent addSubview:tabs];
++		[tabs release]; // the view hierarchy owns the control
++	};
++	if (NSThread.isMainThread) create();
++	else dispatch_sync(dispatch_get_main_queue(), create);
++	if (!tabs) return paramErr;
++	*out_control = tabs;
++	LOG("Carbon: CreateTabsControl Rect {%d,%d,%d,%d}, size %u, direction %u, count %u\n",
++	    rect.top, rect.left, rect.bottom, rect.right, (unsigned)size, (unsigned)direction, (unsigned)count);
++	return noErr;
++}
++
++static OSStatus w_CreateUserPaneControl(id handle, const Rect *bounds, uint32_t features, id *out_control)
++{
++	if (!out_control) return paramErr;
++	*out_control = nil;
++	if (!bounds) return paramErr;
++	if (features & ~kControlSupportsEmbedding) return unimpErr;
++	Rect rect;
++	memcpy(&rect, bounds, sizeof rect);
++	CGFloat width = rect.right - rect.left, height = rect.bottom - rect.top;
++	if (width < 0 || height < 0) return paramErr;
++	__block Mac32CarbonUserPane *pane = nil;
++	void (^create)(void) = ^{
++		NSView *parent = cocoa_window(handle).contentView;
++		if (!parent) return;
++		CGFloat y = parent.flipped ? rect.top : NSMaxY(parent.bounds) - rect.top - height;
++		pane = [[Mac32CarbonUserPane alloc] initWithFrame:NSMakeRect(rect.left, y, width, height)];
++		pane.autoresizingMask = parent.flipped ? NSViewMaxYMargin : NSViewMinYMargin;
++		[parent addSubview:pane];
++		[pane release]; // the view hierarchy owns the control
++	};
++	if (NSThread.isMainThread) create();
++	else dispatch_sync(dispatch_get_main_queue(), create);
++	if (!pane) return paramErr;
++	*out_control = pane;
++	LOG("Carbon: CreateUserPaneControl Rect {%d,%d,%d,%d}, features %#x\n",
++	    rect.top, rect.left, rect.bottom, rect.right, features);
++	return noErr;
++}
++
++static OSStatus create_box_control(id handle, const Rect *bounds, NSString *title,
++	Class box_class, NSBoxType box_type, id *out_control)
++{
++	if (!out_control) return paramErr;
++	*out_control = nil;
++	if (!bounds) return paramErr;
++	Rect rect;
++	memcpy(&rect, bounds, sizeof rect);
++	CGFloat width = rect.right - rect.left, height = rect.bottom - rect.top;
++	if (width < 0 || height < 0) return paramErr;
++	__block NSBox *box = nil;
++	void (^create)(void) = ^{
++		NSView *parent = cocoa_window(handle).contentView;
++		if (!parent || (title && ![title isKindOfClass:[NSString class]])) return;
++		CGFloat y = parent.flipped ? rect.top : NSMaxY(parent.bounds) - rect.top - height;
++		box = [[box_class alloc] initWithFrame:NSMakeRect(rect.left, y, width, height)];
++		box.boxType = box_type;
++		box.title = title ?: @"";
++		box.titlePosition = title.length ? NSAtTop : NSNoTitle;
++		[parent addSubview:box];
++		[box release]; // the view hierarchy owns the control
++	};
++	if (NSThread.isMainThread) create();
++	else dispatch_sync(dispatch_get_main_queue(), create);
++	if (!box) return paramErr;
++	*out_control = box;
++	const char *kind = box_type == NSBoxSeparator ? "Separator" : "GroupBox";
++	LOG("Carbon: Create%sControl Rect {%d,%d,%d,%d}, title length %lu\n",
++	    kind, rect.top, rect.left, rect.bottom, rect.right, (unsigned long)title.length);
++	return noErr;
++}
++
++static OSStatus w_CreateGroupBoxControl(id handle, const Rect *bounds, NSString *title,
++	Boolean primary, id *out_control)
++{
++	// Modern AppKit uses the same appearance for primary and secondary boxes.
++	return create_box_control(handle, bounds, title, [Mac32CarbonGroupBox class], NSBoxPrimary, out_control);
++}
++
++static OSStatus w_CreateSeparatorControl(id handle, const Rect *bounds, id *out_control)
++{
++	return create_box_control(handle, bounds, nil, [Mac32CarbonSeparator class], NSBoxSeparator, out_control);
++}
++
++static OSStatus w_CreateChasingArrowsControl(id handle, const Rect *bounds, id *out_control)
++{
++	if (!out_control) return paramErr;
++	*out_control = nil;
++	if (!bounds) return paramErr;
++	Rect rect;
++	memcpy(&rect, bounds, sizeof rect);
++	CGFloat width = rect.right - rect.left, height = rect.bottom - rect.top;
++	if (width < 0 || height < 0) return paramErr;
++	__block Mac32CarbonChasingArrows *spinner = nil;
++	void (^create)(void) = ^{
++		NSView *parent = cocoa_window(handle).contentView;
++		if (!parent) return;
++		CGFloat y = parent.flipped ? rect.top : NSMaxY(parent.bounds) - rect.top - height;
++		spinner = [[Mac32CarbonChasingArrows alloc] initWithFrame:NSMakeRect(rect.left, y, width, height)];
++		spinner.style = NSProgressIndicatorStyleSpinning;
++		spinner.indeterminate = YES;
++		spinner.controlSize = NSControlSizeSmall;
++		spinner.usesThreadedAnimation = NO;
++		[parent addSubview:spinner];
++		spinner.carbonAnimating = YES;
++		[spinner release]; // the view hierarchy owns the control
++	};
++	if (NSThread.isMainThread) create();
++	else dispatch_sync(dispatch_get_main_queue(), create);
++	if (!spinner) return paramErr;
++	*out_control = spinner;
++	LOG("Carbon: CreateChasingArrowsControl Rect {%d,%d,%d,%d}\n",
++	    rect.top, rect.left, rect.bottom, rect.right);
++	return noErr;
++}
++
++static OSStatus w_CreatePopupButtonControl(id handle, const Rect *bounds, NSString *title,
++	int16_t menu_id, Boolean variable_width, int16_t title_width, int16_t justification,
++	uint8_t style, id *out_control)
++{
++	if (!out_control) return paramErr;
++	*out_control = nil;
++	if (!bounds || title_width < -1) return paramErr;
++	// Older popup titles also pass the unsigned byte representation of teFlushRight.
++	BOOL right_aligned = justification == teFlushRight || justification == (uint8_t)teFlushRight;
++	// GRID supplies its menu later through SetControlData.
++	if (menu_id != -12345 || (justification != teFlushDefault && !right_aligned) || style)
++		return unimpErr;
++	Rect rect;
++	memcpy(&rect, bounds, sizeof rect);
++	CGFloat width = rect.right - rect.left, height = rect.bottom - rect.top;
++	if (width < 0 || height < 0) return paramErr;
++	__block Mac32CarbonPopup *popup = nil;
++	void (^create)(void) = ^{
++		NSView *parent = cocoa_window(handle).contentView;
++		if (!parent || (title && ![title isKindOfClass:[NSString class]])) return;
++		CGFloat y = parent.flipped ? rect.top : NSMaxY(parent.bounds) - rect.top - height;
++		popup = [[Mac32CarbonPopup alloc] initWithFrame:NSMakeRect(rect.left, y, width, height)
++			title:title width:title_width variableWidth:variable_width != 0 rightAligned:right_aligned];
++		[parent addSubview:popup];
++		[popup release];
++	};
++	if (NSThread.isMainThread) create();
++	else dispatch_sync(dispatch_get_main_queue(), create);
++	if (!popup) return paramErr;
++	*out_control = popup;
++	LOG("Carbon: CreatePopupButtonControl Rect {%d,%d,%d,%d}, menu ID %d, variable %u, title width %d, justification %d, style %u\n",
++	    rect.top, rect.left, rect.bottom, rect.right, menu_id, (unsigned)variable_width, title_width,
++	    justification, (unsigned)style);
++	const char *trace = getenv("MAC32_TRACE_CARBON_ALERT");
++	if (trace && !strcmp(trace, "1") && title) LOG("Carbon: popup title: %s\n", title.UTF8String);
++	return noErr;
++}
++
++static OSStatus w_CreateSliderControl(id handle, const Rect *bounds, int32_t value,
++	int32_t minimum, int32_t maximum, uint16_t orientation, uint16_t ticks,
++	Boolean live, g32 action, id *out_control)
++{
++	if (!out_control) return paramErr;
++	*out_control = nil;
++	if (!bounds || minimum >= maximum || value < minimum || value > maximum ||
++	    orientation > kControlSliderDoesNotPoint || (ticks && orientation == kControlSliderDoesNotPoint))
++		return paramErr;
++	Rect rect;
++	memcpy(&rect, bounds, sizeof rect);
++	CGFloat width = rect.right - rect.left, height = rect.bottom - rect.top;
++	if (width < 0 || height < 0) return paramErr;
++	__block Mac32CarbonSlider *slider = nil;
++	void (^create)(void) = ^{
++		NSView *parent = cocoa_window(handle).contentView;
++		if (!parent) return;
++		CGFloat y = parent.flipped ? rect.top : NSMaxY(parent.bounds) - rect.top - height;
++		slider = [[Mac32CarbonSlider alloc] initWithFrame:NSMakeRect(rect.left, y, width, height)];
++		slider.vertical = height > width;
++		slider.minValue = minimum;
++		slider.maxValue = maximum;
++		slider.doubleValue = value;
++		slider.reportedValue = value;
++		slider.numberOfTickMarks = ticks;
++		slider.tickMarkPosition = orientation == kControlSliderPointsUpOrLeft
++			? NSTickMarkPositionAbove : NSTickMarkPositionBelow;
++		slider.continuous = live != 0;
++		slider.carbonAction = action;
++		slider.target = slider;
++		slider.action = @selector(sliderMoved:);
++		[parent addSubview:slider];
++		[slider release];
++	};
++	if (NSThread.isMainThread) create();
++	else dispatch_sync(dispatch_get_main_queue(), create);
++	if (!slider) return paramErr;
++	*out_control = slider;
++	LOG("Carbon: CreateSliderControl Rect {%d,%d,%d,%d}, value %d, range %d..%d, orientation %u, ticks %u, live %u, action %#x\n",
++	    rect.top, rect.left, rect.bottom, rect.right, value, minimum, maximum,
++	    (unsigned)orientation, (unsigned)ticks, (unsigned)live, action);
++	return noErr;
++}
++
++static OSErr w_SetControlData(id handle, int16_t part, uint32_t tag, int32_t size, const void *data)
++{
++	if (!cocoa_view(handle)) return controlHandleInvalidErr;
++	if (part == kControlEntireControl && tag == kControlEditTextSingleLineTag &&
++	    [handle isKindOfClass:[Mac32CarbonEditText class]]) {
++		if (size != sizeof(Boolean) || !data) return paramErr;
++		BOOL single_line = *(const Boolean *)data != 0;
++		Mac32CarbonEditText *field = handle;
++		void (^update)(void) = ^{
++			field.cell.usesSingleLineMode = single_line;
++			field.cell.wraps = !single_line;
++			field.cell.scrollable = single_line;
++		};
++		if (NSThread.isMainThread) update();
++		else dispatch_sync(dispatch_get_main_queue(), update);
++		LOG("Carbon: SetControlData(edit text single line) = %u\n", (unsigned)single_line);
++		return noErr;
++	}
++	if (part == kControlEntireControl && tag == kControlChasingArrowsAnimatingTag &&
++	    [handle isKindOfClass:[Mac32CarbonChasingArrows class]]) {
++		if (size != sizeof(Boolean) || !data) return paramErr;
++		BOOL animating = *(const Boolean *)data != 0;
++		Mac32CarbonChasingArrows *spinner = handle;
++		void (^update)(void) = ^{ spinner.carbonAnimating = animating; };
++		if (NSThread.isMainThread) update();
++		else dispatch_sync(dispatch_get_main_queue(), update);
++		return noErr;
++	}
++	if (part == kControlMenuPart && tag == kControlPopupButtonMenuRefTag &&
++	    [handle isKindOfClass:[Mac32CarbonPopup class]]) {
++		if (size != sizeof(g32) || !data) return paramErr;
++		g32 value;
++		memcpy(&value, data, sizeof value);
++		MenuRef menu = hobj_unwrap(value);
++		Mac32CarbonPopup *popup = handle;
++		void (^attach)(void) = ^{ popup.carbonMenu = menu; };
++		if (NSThread.isMainThread) attach();
++		else dispatch_sync(dispatch_get_main_queue(), attach);
++		LOG("Carbon: SetControlData(popup menu), %d items\n", popup.carbonMaximum);
++		return noErr;
++	}
++	if (part == kControlEntireControl && tag == kControlUserPaneDrawProcTag &&
++	    [handle isKindOfClass:[Mac32CarbonUserPane class]]) {
++		if (size != sizeof(g32) || !data) return paramErr;
++		g32 draw;
++		memcpy(&draw, data, sizeof draw);
++		Mac32CarbonUserPane *pane = handle;
++		pane.carbonDraw = draw;
++		pane.needsDisplay = YES;
++		LOG("Carbon: SetControlData user pane draw callback = %#x\n", draw);
++		return noErr;
++	}
++	NSTextField *field = carbon_text_field(handle);
++	// Both Carbon text controls use the 'cfst' tag for a CFStringRef.
++	if (part == kControlEntireControl && tag == kControlStaticTextCFStringTag && field) {
++		if (size != sizeof(g32) || !data) return paramErr;
++		g32 value;
++		memcpy(&value, data, sizeof value);
++		NSString *text = hobj_unwrap(value);
++		if (text && ![text isKindOfClass:[NSString class]]) return paramErr;
++		void (^update)(void) = ^{
++			field.stringValue = text ?: @"";
++			[field.currentEditor setString:field.stringValue];
++		};
++		if (NSThread.isMainThread) update();
++		else dispatch_sync(dispatch_get_main_queue(), update);
++		return noErr;
++	}
++	LOG("Carbon: SetControlData unsupported tag %#x\n", tag);
++	return errDataNotSupported;
++}
++
++static OSErr w_GetControlData(id handle, int16_t part, uint32_t tag, int32_t size,
++	void *data, int32_t *actual_size)
++{
++	if (!cocoa_view(handle)) return controlHandleInvalidErr;
++	if (part == kControlEntireControl && tag == kControlEditTextSingleLineTag &&
++	    [handle isKindOfClass:[Mac32CarbonEditText class]]) {
++		if (size < (int32_t)sizeof(Boolean) || !data) return paramErr;
++		*(Boolean *)data = [(NSTextField *)handle cell].usesSingleLineMode;
++		if (actual_size) {
++			const int32_t length = sizeof(Boolean);
++			memcpy(actual_size, &length, sizeof length);
++		}
++		return noErr;
++	}
++	if (part == kControlEntireControl && tag == kControlChasingArrowsAnimatingTag &&
++	    [handle isKindOfClass:[Mac32CarbonChasingArrows class]]) {
++		if (size < (int32_t)sizeof(Boolean) || !data) return paramErr;
++		*(Boolean *)data = [(Mac32CarbonChasingArrows *)handle carbonAnimating];
++		if (actual_size) {
++			const int32_t length = sizeof(Boolean);
++			memcpy(actual_size, &length, sizeof length);
++		}
++		return noErr;
++	}
++	NSTextField *field = carbon_text_field(handle);
++	g32 value;
++	if (part == kControlMenuPart && tag == kControlPopupButtonMenuRefTag &&
++	    [handle isKindOfClass:[Mac32CarbonPopup class]]) {
++		if (size < (int32_t)sizeof value || !data) return paramErr;
++		value = hobj_wrap([(Mac32CarbonPopup *)handle carbonMenu]);
++	} else if (part == kControlEntireControl && tag == kControlStaticTextCFStringTag && field) {
++		if (size < (int32_t)sizeof value || !data) return paramErr;
++		__block NSString *text;
++		void (^read)(void) = ^{ text = [(field.currentEditor.string ?: field.stringValue) copy]; };
++		if (NSThread.isMainThread) read();
++		else dispatch_sync(dispatch_get_main_queue(), read);
++		value = hobj_wrap(text);
++		LOG("Carbon: GetControlData(%s), length %lu\n",
++		    [field isKindOfClass:[Mac32CarbonEditText class]] ? "edit text" : "static text",
++		    (unsigned long)text.length);
++	} else {
++		LOG("Carbon: GetControlData unsupported tag %#x\n", tag);
++		return errDataNotSupported;
++	}
++	memcpy(data, &value, sizeof value);
++	if (actual_size) {
++		const int32_t length = sizeof value;
++		memcpy(actual_size, &length, sizeof length);
++	}
++	return noErr;
++}
++
++static OSStatus apply_text_field_style(NSTextField *field, ControlFontStyleRec style)
++{
++	if (style.flags & kControlUseJustMask) {
++		switch (style.just) {
++		case teFlushDefault: field.alignment = NSTextAlignmentNatural; break;
++		case teCenter: field.alignment = NSTextAlignmentCenter; break;
++		case teFlushRight: field.alignment = NSTextAlignmentRight; break;
++		case teFlushLeft: field.alignment = NSTextAlignmentLeft; break;
++		default: return unimpErr;
++		}
++	}
++	NSFont *font = field.font;
++	if ((style.flags & kControlUseSizeMask) && style.size > 0)
++		font = [[NSFontManager sharedFontManager] convertFont:font toSize:style.size];
++	if (style.flags & kControlUseFaceMask) {
++		NSFontManager *manager = [NSFontManager sharedFontManager];
++		font = [manager convertFont:font toNotHaveTrait:NSBoldFontMask];
++		font = [manager convertFont:font toNotHaveTrait:NSItalicFontMask];
++		if (style.style & 1) font = [manager convertFont:font toHaveTrait:NSBoldFontMask];
++		if (style.style & 2) font = [manager convertFont:font toHaveTrait:NSItalicFontMask];
++	}
++	field.font = font;
++	return noErr;
++}
++
++static OSStatus w_SetControlFontStyle(id handle, const ControlFontStyleRec *style)
++{
++	if (!style || !cocoa_view(handle)) return paramErr;
++	NSTextField *field = carbon_text_field(handle);
++	if (!field) return unimpErr;
++	const char *kind = [field isKindOfClass:[Mac32CarbonEditText class]] ? "edit text" : "static text";
++	_Static_assert(sizeof(ControlFontStyleRec) == 24, "i386 ControlFontStyleRec layout");
++	ControlFontStyleRec local;
++	memcpy(&local, style, sizeof local);
++	if (local.flags & ~(kControlUseSizeMask | kControlUseFaceMask | kControlUseJustMask)) {
++		LOG("Carbon: SetControlFontStyle(%s) unsupported flags %#x, justification %d\n",
++		    kind, local.flags, local.just);
++		return unimpErr;
++	}
++	__block OSStatus status;
++	void (^apply)(void) = ^{ status = apply_text_field_style(field, local); };
++	if (NSThread.isMainThread) apply();
++	else dispatch_sync(dispatch_get_main_queue(), apply);
++	LOG("Carbon: SetControlFontStyle(%s) flags %#x, size %d, face %#x, justification %d -> %d\n",
++	    kind, local.flags, local.size, local.style, local.just, (int)status);
++	return status;
++}
++
++static OSStatus create_text_control(id handle, const Rect *bounds, NSString *text,
++	const ControlFontStyleRec *style, Class text_class, BOOL editable, id *out_control)
++{
++	if (!out_control) return paramErr;
++	*out_control = nil;
++	if (!bounds) return paramErr;
++	Rect rect;
++	memcpy(&rect, bounds, sizeof rect);
++	CGFloat width = rect.right - rect.left, height = rect.bottom - rect.top;
++	if (width < 0 || height < 0) return paramErr;
++	__block NSTextField *field = nil;
++	__block OSStatus status = paramErr;
++	void (^create)(void) = ^{
++		NSView *parent = cocoa_window(handle).contentView;
++		if (!parent || (text && ![text isKindOfClass:[NSString class]])) return;
++		CGFloat y = parent.flipped ? rect.top : NSMaxY(parent.bounds) - rect.top - height;
++		field = [[text_class alloc] initWithFrame:NSMakeRect(rect.left, y, width, height)];
++		field.autoresizingMask = parent.flipped ? NSViewMaxYMargin : NSViewMinYMargin;
++		field.stringValue = text ?: @"";
++		field.bordered = editable;
++		field.editable = editable;
++		field.selectable = editable;
++		field.drawsBackground = editable;
++		field.font = [NSFont systemFontOfSize:[NSFont systemFontSize]];
++		field.cell.wraps = YES;
++		status = style ? w_SetControlFontStyle(field, style) : noErr;
++		if (status == noErr) [parent addSubview:field];
++		[field release];
++	};
++	if (NSThread.isMainThread) create();
++	else dispatch_sync(dispatch_get_main_queue(), create);
++	if (status != noErr) return status;
++	*out_control = field;
++	const char *kind = editable ? "EditUnicodeText" : "StaticText";
++	LOG("Carbon: Create%sControl Rect {%d,%d,%d,%d}, text length %lu\n",
++	    kind, rect.top, rect.left, rect.bottom, rect.right, (unsigned long)text.length);
++	const char *trace = getenv("MAC32_TRACE_CARBON_ALERT");
++	if (!editable && trace && !strcmp(trace, "1") && text)
++		LOG("Carbon: static text: %s\n", text.UTF8String);
++	return noErr;
++}
++
++static OSStatus w_CreateStaticTextControl(id handle, const Rect *bounds, NSString *text,
++	const ControlFontStyleRec *style, id *out_control)
++{
++	return create_text_control(handle, bounds, text, style, [Mac32CarbonStaticText class], NO, out_control);
++}
++
++static OSStatus w_CreateEditUnicodeTextControl(id handle, const Rect *bounds, NSString *text,
++	Boolean password, const ControlFontStyleRec *style, id *out_control)
++{
++	if (!out_control) return paramErr;
++	*out_control = nil;
++	if (password) return unimpErr;
++	return create_text_control(handle, bounds, text, style, [Mac32CarbonEditText class], YES, out_control);
++}
++
++static OSStatus create_momentary_button(id handle, const Rect *bounds, NSString *title,
++	Class button_class, NSBezelStyle bezel_style, int diameter, IconRef icon, id *out_control)
++{
++	if (!out_control) return paramErr;
++	*out_control = nil;
++	if (!bounds) return paramErr;
++	Rect rect;
++	memcpy(&rect, bounds, sizeof rect);
++	CGFloat width = rect.right - rect.left, height = rect.bottom - rect.top;
++	if (width < 0 || height < 0) return paramErr;
++	__block Mac32CarbonButton *button = nil;
++	void (^create)(void) = ^{
++		NSView *parent = cocoa_window(handle).contentView;
++		if (!parent || (title && ![title isKindOfClass:[NSString class]])) return;
++		CGFloat y = parent.flipped ? rect.top : NSMaxY(parent.bounds) - rect.top - height;
++		NSRect frame = NSMakeRect(rect.left, y, width, height);
++		if (diameter) frame = NSInsetRect(frame, (width - diameter) / 2, (height - diameter) / 2);
++		NSImage *image = icon ? [[NSImage alloc] initWithIconRef:icon] : nil;
++		if (icon && !image) return;
++		button = [[button_class alloc] initWithFrame:frame];
++		button.title = title ?: @"";
++		button.bezelStyle = bezel_style;
++		button.buttonType = NSButtonTypeMomentaryPushIn;
++		if (image) {
++			button.image = image;
++			button.imagePosition = NSImageOnly;
++			button.imageScaling = NSImageScaleProportionallyDown;
++			[image release];
++		}
++		button.target = button;
++		button.action = @selector(sendCarbonHit:);
++		[parent addSubview:button];
++		[button release]; // the view hierarchy owns the control
++	};
++	if (NSThread.isMainThread) create();
++	else dispatch_sync(dispatch_get_main_queue(), create);
++	if (!button) return paramErr;
++	*out_control = button;
++	const char *kind = "Push";
++	if (button_class == [Mac32CarbonBevelButton class]) kind = "Bevel";
++	if (button_class == [Mac32CarbonRoundButton class]) kind = "Round";
++	LOG("Carbon: Create%sButtonControl Rect {%d,%d,%d,%d}, title length %lu\n",
++	    kind, rect.top, rect.left, rect.bottom, rect.right, (unsigned long)title.length);
++	const char *trace = getenv("MAC32_TRACE_CARBON_ALERT");
++	if (trace && !strcmp(trace, "1") && title) {
++		const char *label = button_class == [Mac32CarbonBevelButton class] ? "bevel" : "push";
++		LOG("Carbon: %s button title: %s\n", label, title.UTF8String);
++	}
++	return noErr;
++}
++
++static OSStatus w_CreatePushButtonControl(id handle, const Rect *bounds, NSString *title, id *out_control)
++{
++	return create_momentary_button(handle, bounds, title, [Mac32CarbonButton class],
++		NSBezelStyleRounded, 0, NULL, out_control);
++}
++
++static OSStatus w_CreateBevelButtonControl(id handle, const Rect *bounds, NSString *title,
++	uint16_t thickness, uint16_t behavior, const void *content, int16_t menu_id,
++	uint16_t menu_behavior, uint16_t menu_placement, id *out_control)
++{
++	if (!out_control) return paramErr;
++	*out_control = nil;
++	// GRID's options window uses a small momentary bevel with no image or menu.
++	if (thickness != kControlBevelButtonSmallBevel || behavior != kControlBehaviorPushbutton ||
++	    content || menu_id || menu_behavior || menu_placement != kControlBevelButtonMenuOnBottom)
++		return unimpErr;
++	return create_momentary_button(handle, bounds, title, [Mac32CarbonBevelButton class],
++		NSBezelStyleSmallSquare, 0, NULL, out_control);
++}
++
++static OSStatus w_CreateRoundButtonControl(id handle, const Rect *bounds, int16_t size,
++	const void *content, id *out_control)
++{
++	if (!out_control) return paramErr;
++	*out_control = nil;
++	int diameter;
++	switch (size) {
++	case kControlRoundButtonNormalSize: diameter = 20; break;
++	case kControlRoundButtonLargeSize: diameter = 25; break;
++	default: return paramErr;
++	}
++	IconRef icon = NULL;
++	if (content) {
++		int16_t type;
++		memcpy(&type, content, sizeof type);
++		if (type == kControlContentIconRef) {
++			// The IconRef follows the 16-bit tag at offset two in the i386 record.
++			g32 icon_handle;
++			memcpy(&icon_handle, (const char *)content + sizeof type, sizeof icon_handle);
++			icon = hobj_unwrap(icon_handle);
++			if (!icon) return paramErr;
++		} else if (type != kControlNoContent) {
++			return unimpErr;
++		}
++	}
++	LOG("Carbon: round button size %d, IconRef %s\n", size, icon ? "present" : "absent");
++	return create_momentary_button(handle, bounds, nil, [Mac32CarbonRoundButton class],
++		NSBezelStyleCircular, diameter, icon, out_control);
++}
++
++static OSStatus w_CreateCheckBoxControl(id handle, const Rect *bounds, NSString *title,
++	int32_t initial_value, Boolean auto_toggle, id *out_control)
++{
++	if (!out_control) return paramErr;
++	*out_control = nil;
++	if (!bounds || initial_value < kControlCheckBoxUncheckedValue ||
++	    initial_value > kControlCheckBoxMixedValue) return paramErr;
++	Rect rect;
++	memcpy(&rect, bounds, sizeof rect);
++	CGFloat width = rect.right - rect.left, height = rect.bottom - rect.top;
++	if (width < 0 || height < 0) return paramErr;
++	__block Mac32CarbonCheckBox *button = nil;
++	void (^create)(void) = ^{
++		NSView *parent = cocoa_window(handle).contentView;
++		if (!parent || (title && ![title isKindOfClass:[NSString class]])) return;
++		CGFloat y = parent.flipped ? rect.top : NSMaxY(parent.bounds) - rect.top - height;
++		button = [[Mac32CarbonCheckBox alloc] initWithFrame:NSMakeRect(rect.left, y, width, height)];
++		button.buttonType = NSButtonTypeSwitch;
++		button.allowsMixedState = YES;
++		((Mac32CarbonCheckBoxCell *)button.cell).autoToggle = auto_toggle != 0;
++		button.carbonValue = initial_value;
++		button.title = title ?: @"";
++		button.target = button;
++		button.action = @selector(sendCarbonHit:);
++		[parent addSubview:button];
++		[button release];
++	};
++	if (NSThread.isMainThread) create();
++	else dispatch_sync(dispatch_get_main_queue(), create);
++	if (!button) return paramErr;
++	*out_control = button;
++	LOG("Carbon: CreateCheckBoxControl Rect {%d,%d,%d,%d}, initial %d, auto-toggle %u\n",
++	    rect.top, rect.left, rect.bottom, rect.right, initial_value, (unsigned)auto_toggle);
++	const char *trace = getenv("MAC32_TRACE_CARBON_ALERT");
++	if (trace && !strcmp(trace, "1") && title)
++		LOG("Carbon: checkbox title: %s\n", title.UTF8String);
++	return noErr;
++}
++
++static int w_GetBestControlRect(id handle, Rect *out_rect, int16_t *out_baseline)
++{
++	if (!out_rect) return paramErr;
++	BOOL button = [handle isKindOfClass:[Mac32CarbonButton class]];
++	BOOL label = [handle isKindOfClass:[Mac32CarbonStaticText class]];
++	BOOL edit = [handle isKindOfClass:[Mac32CarbonEditText class]];
++	BOOL pane = [handle isKindOfClass:[Mac32CarbonUserPane class]];
++	BOOL popup = [handle isKindOfClass:[Mac32CarbonPopup class]];
++	BOOL slider = [handle isKindOfClass:[Mac32CarbonSlider class]];
++	BOOL spinner = [handle isKindOfClass:[Mac32CarbonChasingArrows class]];
++	if (!button && !label && !edit && !pane && !popup && !slider && !spinner) return controlHandleInvalidErr;
++	NSView *view = handle;
++	__block Rect rect = {0};
++	__block int16_t baseline = 0;
++	__block OSStatus status = noErr;
++	void (^measure)(void) = ^{
++		NSCell *cell = pane || popup || spinner || edit ? nil : [(NSControl *)view cell];
++		NSSize size = view.bounds.size;
++		if (popup) size = [(Mac32CarbonPopup *)view carbonBestSize];
++		else if (slider) size = [cell cellSizeForBounds:view.bounds];
++		else if (cell) size = cell.cellSize;
++		if (label && NSWidth(view.bounds) > 0) {
++			size = [cell cellSizeForBounds:NSMakeRect(0, 0, NSWidth(view.bounds), INT16_MAX)];
++			size.width = NSWidth(view.bounds);
++		}
++		CGFloat width = ceil(size.width), height = ceil(size.height);
++		if (!(width >= 0 && width <= INT16_MAX && height >= 0 && height <= INT16_MAX)) {
++			status = paramErr;
++			return;
++		}
++		rect = (Rect){0, 0, (int16_t)height, (int16_t)width};
++		if (!out_baseline || !cell || slider) return;
++		NSRect title = [cell titleRectForBounds:NSMakeRect(0, 0, width, height)];
++		NSFont *font = cell.font ?: [NSFont systemFontOfSize:[NSFont systemFontSize]];
++		// Carbon gives the distance from the bottom edge to the baseline.
++		CGFloat center = view.flipped ? height - NSMidY(title) : NSMidY(title);
++		CGFloat from_bottom = center - (font.ascender + font.descender) / 2.0;
++		if (label) from_bottom = (view.flipped ? height - NSMinY(title) : NSMaxY(title)) - font.ascender;
++		baseline = (int16_t)round(fmin(height, fmax(0, from_bottom)));
++	};
++	if (NSThread.isMainThread) measure();
++	else dispatch_sync(dispatch_get_main_queue(), measure);
++	if (status != noErr) return status;
++	memcpy(out_rect, &rect, sizeof rect);
++	if (out_baseline) memcpy(out_baseline, &baseline, sizeof baseline);
++	const char *kind = "user pane";
++	if (popup) kind = "popup";
++	if (slider) kind = "slider";
++	if (spinner) kind = "chasing arrows";
++	if (label) kind = "static text";
++	if (edit) kind = "edit text";
++	if (button) kind = "push button";
++	if ([handle isKindOfClass:[Mac32CarbonCheckBox class]]) kind = "checkbox";
++	if ([handle isKindOfClass:[Mac32CarbonBevelButton class]]) kind = "bevel button";
++	LOG("Carbon: GetBestControlRect(%s) = %dx%d, baseline %d\n", kind, rect.right, rect.bottom, baseline);
++	return noErr;
++}
++
+ static OSStatus w_HIViewGetFrame(id handle, struct hi_rect32 *out_frame)
+ {
+ 	NSView *view = cocoa_view(handle);
+@@ -528,6 +2143,22 @@ static OSStatus w_HIViewGetFrame(id handle, struct hi_rect32 *out_frame)
+ 	return noErr;
+ }
+ 
++static Rect *w_GetControlBounds(id handle, Rect *out_bounds)
++{
++	struct hi_rect32 frame;
++	if (!out_bounds || w_HIViewGetFrame(handle, &frame) != noErr) return NULL;
++	CGFloat top = floor(frame.y), left = floor(frame.x);
++	CGFloat bottom = ceil((CGFloat)frame.y + frame.height);
++	CGFloat right = ceil((CGFloat)frame.x + frame.width);
++	if (!(top >= INT16_MIN && left >= INT16_MIN && bottom <= INT16_MAX && right <= INT16_MAX))
++		return NULL;
++	const Rect bounds = {(int16_t)top, (int16_t)left, (int16_t)bottom, (int16_t)right};
++	memcpy(out_bounds, &bounds, sizeof bounds);
++	LOG("Carbon: GetControlBounds = {%d,%d,%d,%d}\n",
++	    bounds.top, bounds.left, bounds.bottom, bounds.right);
++	return out_bounds;
++}
++
+ static OSStatus w_HIViewSetFrame(id handle, const struct hi_rect32 *frame)
+ {
+ 	NSView *view = cocoa_view(handle);
+@@ -537,6 +2168,17 @@ static OSStatus w_HIViewSetFrame(id handle, const struct hi_rect32 *frame)
+ 	return noErr;
+ }
+ 
++static void w_SetControlBounds(id handle, const Rect *bounds)
++{
++	if (!bounds) return;
++	Rect rect;
++	memcpy(&rect, bounds, sizeof rect);
++	const struct hi_rect32 frame = {rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top};
++	if (w_HIViewSetFrame(handle, &frame) == noErr)
++		LOG("Carbon: SetControlBounds = {%d,%d,%d,%d}\n",
++		    rect.top, rect.left, rect.bottom, rect.right);
++}
++
+ static OSStatus w_HIViewSetNeedsDisplay(id handle, Boolean display)
+ {
+ 	NSView *view = cocoa_view(handle);
+@@ -553,6 +2195,32 @@ static void invalidate_view_tree(NSView *view, NSRect rect)
+ 		invalidate_view_tree(child, [child convertRect:rect fromView:view]);
+ }
+ 
++static void w_UpdateControls(id handle, g32 region)
++{
++	Rect bounds = {0};
++	if (region && (!qd_copy_region_bounds(region, &bounds) ||
++	    bounds.right <= bounds.left || bounds.bottom <= bounds.top)) return;
++	void (^update)(void) = ^{
++		NSWindow *window = cocoa_window(handle);
++		NSView *root = window.contentView;
++		if (!root) return;
++		NSRect rect = root.bounds;
++		if (region) {
++			CGFloat x = NSMinX(rect) + bounds.left;
++			CGFloat y = root.flipped ? NSMinY(rect) + bounds.top : NSMaxY(rect) - bounds.bottom;
++			rect = NSMakeRect(x, y, bounds.right - bounds.left, bounds.bottom - bounds.top);
++		}
++		rect = NSIntersectionRect(root.bounds, rect);
++		if (NSIsEmptyRect(rect)) return;
++		invalidate_view_tree(root, rect);
++		if (window.visible) [root displayIfNeededInRect:rect];
++		LOG("Carbon: UpdateControls %s, window visible = %u\n",
++		    region ? "region bounds" : "whole content", (unsigned)window.visible);
++	};
++	if (NSThread.isMainThread) update();
++	else dispatch_sync(dispatch_get_main_queue(), update);
++}
++
+ static OSStatus w_HIViewSetSubviewsNeedDisplayInShape(id handle, HIShapeRef area, Boolean display)
+ {
+ 	NSView *view = cocoa_view(handle);
+@@ -756,10 +2424,17 @@ static NSWindow *w_GetWindowFromPort(void *);
+ 
+ static struct hfn carbon_windows_fns[] = {
+ 	G("_HIWindowCreate", w_HIWindowCreate, "i:uppupO"),
++	R("_CreateNewWindow", t_CreateNewWindow),
+ 	G("_GetWindowBounds", w_GetWindowBounds, "i:oup"),
+ 	G("_HIWindowGetBounds", w_HIWindowGetBounds, "i:ouup"),
+ 	G("_HIWindowSetBounds", w_HIWindowSetBounds, "i:ouup"),
++	G("_TransitionWindow", w_TransitionWindow, "i:ouup"),
++	G("_RepositionWindow", w_RepositionWindow, "i:oou"),
++	G("_RunAppModalLoopForWindow", w_RunAppModalLoopForWindow, "i:o"),
++	G("_QuitAppModalLoopForWindow", w_QuitAppModalLoopForWindow, "i:o"),
+ 	G("_SetWindowTitleWithCFString", w_SetWindowTitleWithCFString, "i:oo"),
++	G("_SetWindowDefaultButton", w_SetWindowDefaultButton, "i:oo"),
++	G("_SetWindowCancelButton", w_SetWindowCancelButton, "i:oo"),
+ 	G("_SelectWindow", w_SelectWindow, "v:o"),
+ 	G("_IsWindowVisible", w_IsWindowVisible, "b:o"),
+ 	G("_IsWindowActive", w_IsWindowActive, "b:o"),
+@@ -787,9 +2462,11 @@ static struct hfn carbon_windows_fns[] = {
+ 	G("_HIViewSetID", w_HIViewSetID, "i:oui"),
+ 	G("_HIGrowBoxViewSetTransparent", w_HIGrowBoxViewSetTransparent, "i:oB"),
+ 	G("_HIViewSetVisible", w_HIViewSetVisible, "i:oB"),
++	G("_HIViewIsLatentlyVisible", w_HIViewIsLatentlyVisible, "b:o"),
+ 	G("_HIViewGetWindow", w_HIViewGetWindow, "o:o"),
+ 	G("_HIViewGetSuperview", w_HIViewGetSuperview, "o:o"),
+ 	G("_HIViewGetFirstSubview", w_HIViewGetFirstSubview, "o:o"),
++	G("_GetIndexedSubControl", w_GetIndexedSubControl, "i:oiO"),
+ 	G("_HIViewGetBounds", w_HIViewGetBounds, "i:op"),
+ 	G("_SetWindowResizeLimits", w_SetWindowResizeLimits, "i:opp"),
+ 	G("_GetWindowResizeLimits", w_GetWindowResizeLimits, "i:opp"),
+@@ -807,15 +2484,56 @@ static struct hfn carbon_windows_fns[] = {
+ 	G("_HIViewGetLayoutInfo", w_HIViewGetLayoutInfo, "i:op"),
+ 	G("_HIViewSetLayoutInfo", w_HIViewSetLayoutInfo, "i:op"),
+ 	G("_HIViewSetNeedsDisplay", w_HIViewSetNeedsDisplay, "i:oB"),
++	G("_UpdateControls", w_UpdateControls, "v:ou"),
+ 	G("_ActiveNonFloatingWindow", w_ActiveNonFloatingWindow, "o:"),
+ 	G("_GetNextWindow", w_GetNextWindow, "o:o"),
+ 	G("_ShowWindow", w_ShowWindow, "v:o"), G("_HideWindow", w_HideWindow, "v:o"),
+ 	G("_GetWindowClass", w_GetWindowClass, "i:op"),
+ 	G("_GetWindowAttributes", w_GetWindowAttributes, "i:op"),
+ 	G("_GetRootControl", w_GetRootControl, "i:oO"),
++	G("_GetKeyboardFocus", w_GetKeyboardFocus, "i:oO"),
++	G("_SetKeyboardFocus", w_SetKeyboardFocus, "i:ooi"),
+ 	G("_CreateRootControl", w_GetRootControl, "i:oO"),
++	G("_GetControlKind", w_GetControlKind, "i:op"),
++	G("_HIObjectCopyClassID", w_HIObjectCopyClassID, "o:o"),
++	G("_SetControlCommandID", w_SetControlCommandID, "i:ou"),
++	G("_GetControlCommandID", w_GetControlCommandID, "i:op"),
++	G("_GetControl32BitValue", w_GetControl32BitValue, "i:o"),
++	G("_SetControl32BitValue", w_SetControl32BitValue, "v:oi"),
++	G("_GetControl32BitMinimum", w_GetControl32BitMinimum, "i:o"),
++	G("_GetControl32BitMaximum", w_GetControl32BitMaximum, "i:o"),
++	G("_SetControl32BitMaximum", w_SetControl32BitMaximum, "v:oi"),
++	G("_GetControlAction", w_GetControlAction, "u:o"),
++	G("_SetControlAction", w_SetControlAction, "v:ou"),
++	G("_IsControlEnabled", w_IsControlEnabled, "b:o"),
++	G("_DisableControl", w_DisableControl, "i:o"),
++	G("_EnableControl", w_EnableControl, "i:o"),
++	G("_IsControlVisible", w_IsControlVisible, "b:o"),
++	G("_SetControlDragTrackingEnabled", w_SetControlDragTrackingEnabled, "i:oB"),
++	G("_SetControlTitleWithCFString", w_SetControlTitleWithCFString, "i:oo"),
++	R("_CopyControlTitleAsCFString", t_CopyControlTitleAsCFString),
++	G("_CreatePushButtonControl", w_CreatePushButtonControl, "i:opoO"),
++	G("_CreateBevelButtonControl", w_CreateBevelButtonControl, "i:opouupiuuO"),
++	G("_CreateRoundButtonControl", w_CreateRoundButtonControl, "i:opipO"),
++	G("_CreateCheckBoxControl", w_CreateCheckBoxControl, "i:opoiBO"),
++	G("_CreateTabsControl", w_CreateTabsControl, "i:opuuupO"),
++	G("_CreateUserPaneControl", w_CreateUserPaneControl, "i:opuO"),
++	G("_CreateGroupBoxControl", w_CreateGroupBoxControl, "i:opoBO"),
++	G("_CreateSeparatorControl", w_CreateSeparatorControl, "i:opO"),
++	G("_CreateChasingArrowsControl", w_CreateChasingArrowsControl, "i:opO"),
++	G("_CreatePopupButtonControl", w_CreatePopupButtonControl, "i:opoiBiiBO"),
++	G("_CreateSliderControl", w_CreateSliderControl, "i:opiiiuuBuO"),
++	G("_SetControlData", w_SetControlData, "i:oiuip"),
++	G("_GetControlData", w_GetControlData, "i:oiuipp"),
++	G("_CreateStaticTextControl", w_CreateStaticTextControl, "i:opopO"),
++	G("_CreateEditUnicodeTextControl", w_CreateEditUnicodeTextControl, "i:opoBpO"),
++	G("_SetControlFontStyle", w_SetControlFontStyle, "i:op"),
++	G("_GetBestControlRect", w_GetBestControlRect, "i:opp"),
++	G("_GetControlBounds", w_GetControlBounds, "p:op"),
++	G("_SetControlBounds", w_SetControlBounds, "v:op"),
+ 	G("_HIViewGetRoot", w_HIViewGetRoot, "o:o"),
+ 	G("_GetControlEventTarget", w_GetControlEventTarget, "o:o"),
++	G("_HIObjectGetEventTarget", w_HIObjectGetEventTarget, "o:o"),
+ 	G("_SetControlProperty", w_SetControlProperty, "i:ouuup"),
+ 	G("_GetControlProperty", w_GetControlProperty, "i:ouuupp"),
+ 	G("_GetControlPropertySize", w_GetControlPropertySize, "i:ouup"),
+@@ -824,6 +2542,7 @@ static struct hfn carbon_windows_fns[] = {
+ 	G("_RemoveWindowProperty", w_RemoveWindowProperty, "i:ouu"),
+ 	G("_SetAutomaticControlDragTrackingEnabledForWindow", w_SetAutomaticControlDragTrackingEnabledForWindow, "i:oB"),
+ 	G("_SetThemeWindowBackground", w_SetThemeWindowBackground, "i:oiB"),
++	G("_GetThemeTextDimensions", w_GetThemeTextDimensions, "i:ouuBpp"),
+ 	G("_GetWindowEventTarget", w_GetWindowEventTarget, "o:o"),
+ };
+ 
+diff --git a/src/legacy.m b/src/legacy.m
+index 7b86388..50377b5 100644
+--- a/src/legacy.m
++++ b/src/legacy.m
+@@ -64,6 +64,12 @@ static void t_keymgr_set_and_unlock(uint32_t *args, struct hres *r)
+ 	RET(0);
+ }
+ static void t_nothing(uint32_t *args, struct hres *r) { (void)args; (void)r; }
++static void t_EnterMovies(uint32_t *args, struct hres *r)
++{
++	// QuickTime 7 is unavailable. GRID ignores this result during startup.
++	LOG("QuickTime 7: legacy movie playback is not available\n");
++	RET(unimpErr);
++}
+ 
+ // global errno (pre-threads code) and tzname: snapshots, not live values
+ static void init_errno(g32 a) { U32(a) = 0; }
+@@ -74,6 +80,103 @@ static void init_tzname(g32 a)
+ 	U32(a + 4) = gstrdup(tzname[1]);
+ }
+ 
++// Resource Manager handles are pointers to master pointers. Preserve that
++// indirection in guest memory instead of returning a native pointer.
++struct indexed_resource {
++	g32 handle;
++	Handle native;
++	struct indexed_resource *next;
++};
++static pthread_mutex_t resources_lock = PTHREAD_MUTEX_INITIALIZER;
++static struct indexed_resource *indexed_resources;
++
++static g32 copy_resource_handle(Handle native)
++{
++	if (!native) return 0;
++	for (struct indexed_resource *item = indexed_resources; item; item = item->next)
++		if (item->native == native) return item->handle;
++	Size size = GetHandleSize(native);
++	struct indexed_resource *item = size >= 0 && (uint64_t)size <= UINT32_MAX
++		? malloc(sizeof *item) : NULL;
++	if (!item) {
++		ReleaseResource(native);
++		return 0;
++	}
++	item->native = native;
++	item->handle = gcalloc(1, sizeof(g32));
++	if (*native && size > 0) {
++		SInt8 state = HGetState(native);
++		HLock(native);
++		g32 bytes = gmalloc((uint32_t)size);
++		memcpy(G2H(bytes), *native, (size_t)size);
++		HSetState(native, state);
++		U32(item->handle) = bytes;
++	}
++	item->next = indexed_resources;
++	indexed_resources = item;
++	return item->handle;
++}
++
++static void t_GetIndResource(uint32_t *args, struct hres *r)
++{
++	pthread_mutex_lock(&resources_lock);
++	RET(copy_resource_handle(GetIndResource(A(0), (short)A(1))));
++	pthread_mutex_unlock(&resources_lock);
++}
++
++static void t_GetResource(uint32_t *args, struct hres *r)
++{
++	pthread_mutex_lock(&resources_lock);
++	g32 handle = copy_resource_handle(GetResource(A(0), (short)A(1)));
++	pthread_mutex_unlock(&resources_lock);
++	LOG("Carbon: GetResource(%#x, %d) %s\n", A(0), (short)A(1), handle ? "found" : "not found");
++	RET(handle);
++	pthread_mutex_unlock(&resources_lock);
++}
++
++static void t_ReleaseResource(uint32_t *args, struct hres *r)
++{
++	pthread_mutex_lock(&resources_lock);
++	for (struct indexed_resource **link = &indexed_resources; *link; link = &(*link)->next) {
++		struct indexed_resource *item = *link;
++		if (item->handle != A(0)) continue;
++		*link = item->next;
++		ReleaseResource(item->native);
++		gfree(U32(item->handle));
++		gfree(item->handle);
++		free(item);
++		break;
++	}
++	pthread_mutex_unlock(&resources_lock);
++}
++
++static int w_CountResources(ResType type)
++{
++	pthread_mutex_lock(&resources_lock);
++	short count = CountResources(type);
++	pthread_mutex_unlock(&resources_lock);
++	LOG("Carbon: CountResources(%#x) = %d\n", (unsigned)type, count);
++	return count;
++}
++
++static int w_FSOpenResourceFile(const FSRef *guest, UniCharCount length, const UniChar *name,
++	int permission, int16_t *out)
++{
++	if (!guest || !out) return paramErr;
++	FSRef ref;
++	memcpy(&ref, guest, sizeof ref);
++	ResFileRefNum file;
++	OSErr status = FSOpenResourceFile(&ref, length, name, (SInt8)permission, &file);
++	if (status == noErr) {
++		if (file < INT16_MIN || file > INT16_MAX) {
++			CloseResFile(file);
++			return memFullErr;
++		}
++		*out = (int16_t)file;
++	}
++	return status;
++}
++
+ // The legacy libresolv data import is an i386 struct, not a host pointer.
+ // Project its public prefix; host-private resolver state never leaves the host.
+ struct guest_resolver {
+@@ -925,6 +1028,201 @@ extern OSStatus CopyMenuTitleAsCFString(MenuRef menu, CFStringRef *out_title);
+ extern void DisableMenuCommand(MenuRef menu, MenuCommand command);
+ extern OSStatus HIMenuSetFont(MenuRef menu, MenuItemIndex index, CTFontRef font);
+ extern OSStatus SetMenuTitleWithCFString(MenuRef menu, CFStringRef title);
++extern void ClearMenuBar(void);
++extern void InsertMenu(MenuRef menu, MenuID before);
++extern void DeleteMenu(MenuID menu_id);
++extern void DrawMenuBar(void);
++extern void *guest_main_cfbundle(void);
++
++// The original GRID keeps the bar and command IDs in GRID.rsrc but puts
++// human-readable MENU resources in the selected localization.
++static uint16_t menu_be16(const uint8_t *p) { return (uint16_t)p[0] << 8 | p[1]; }
++static uint32_t menu_be32(const uint8_t *p) { return (uint32_t)menu_be16(p) << 16 | menu_be16(p + 2); }
++
++static NSData *grid_menu_resource(NSData *file, ResType type, short id)
++{
++	const uint8_t *bytes = file.bytes;
++	size_t length = file.length;
++	if (length < 16) return nil;
++	size_t data_at = menu_be32(bytes), map_at = menu_be32(bytes + 4);
++	size_t data_size = menu_be32(bytes + 8), map_size = menu_be32(bytes + 12);
++	if (data_at > length || data_size > length - data_at ||
++	    map_at > length || map_size > length - map_at || map_size < 28) return nil;
++	const uint8_t *map = bytes + map_at;
++	size_t types = menu_be16(map + 24);
++	if (types > map_size - 2) return nil;
++	unsigned count = (uint16_t)(menu_be16(map + types) + 1);
++	if (count > (map_size - types - 2) / 8) return nil;
++	for (unsigned i = 0; i < count; i++) {
++		const uint8_t *entry = map + types + 2 + i * 8;
++		if (menu_be32(entry) != type) continue;
++		size_t refs = types + menu_be16(entry + 6);
++		unsigned nref = (uint16_t)(menu_be16(entry + 4) + 1);
++		if (refs > map_size || nref > (map_size - refs) / 12) return nil;
++		for (unsigned j = 0; j < nref; j++) {
++			const uint8_t *ref = map + refs + j * 12;
++			if ((short)menu_be16(ref) != id) continue;
++			size_t offset = menu_be32(ref + 4) & 0xffffff;
++			if (offset > data_size || data_size - offset < 4) return nil;
++			const uint8_t *data = bytes + data_at + offset;
++			size_t size = menu_be32(data);
++			if (size > data_size - offset - 4) return nil;
++			return [NSData dataWithBytes:data + 4 length:size];
++		}
++	}
++	return nil;
++}
++
++static CFStringRef menu_string(const uint8_t *text, unsigned length)
++{
++	return CFStringCreateWithBytes(NULL, text, length, kCFStringEncodingMacRoman, false);
++}
++
++static MenuRef make_grid_menu(MenuID id, NSData *labels, NSData *commands)
++{
++	const uint8_t *p = labels.bytes, *x = commands.bytes;
++	size_t size = labels.length, ncommands = 0;
++	if (size < 16 || menu_be16(p) != (uint16_t)id || p[14] > size - 16) return NULL;
++	if (commands) {
++		if (commands.length < 4 || menu_be16(x) != 0) return NULL;
++		// The header counts menu items; a separator may have no command
++		// record and leave only a trailing zero item number.
++		size_t bytes = commands.length - 4;
++		ncommands = bytes / 30;
++		if (ncommands > menu_be16(x + 2) ||
++		    (bytes % 30 && (bytes % 30 != 2 || menu_be16(x + 4 + ncommands * 30))))
++			return NULL;
++	}
++	MenuRef menu = NULL;
++	if (CreateNewMenu(id, 0, &menu) != noErr) return NULL;
++	CFStringRef title = menu_string(p + 15, p[14]);
++	OSStatus status = title ? SetMenuTitleWithCFString(menu, title) : paramErr;
++	if (title) CFRelease(title);
++	size_t at = 15 + p[14];
++	unsigned item = 0;
++	while (status == noErr && at < size && p[at]) {
++		unsigned length = p[at++];
++		if (length + 4 > size - at) { status = paramErr; break; }
++		MenuCommand command = 0;
++		if (item < ncommands) {
++			// Records follow MENU item order. The leading 1 is a record
++			// marker, not an index: both entries in menu 132 carry it.
++			const uint8_t *entry = x + 4 + item * 30;
++			if (menu_be16(entry) == 1) command = menu_be32(entry + 2);
++		}
++		MenuItemAttributes attributes = length == 1 && p[at] == '-'
++			? kMenuItemAttrSeparator : 0;
++		CFStringRef text = menu_string(p + at, length);
++		MenuItemIndex index = 0;
++		status = text ? AppendMenuItemTextWithCFString(menu, text, attributes, command, &index) : paramErr;
++		if (text) CFRelease(text);
++		unsigned key = p[at + length + 1];
++		if (status == noErr && key >= 0x20 && key < 0x7f)
++			SetMenuItemCommandKey(menu, index, false, (UInt16)key);
++		uint32_t enabled = menu_be32(p + 10);
++		if (status == noErr && index < 32 && !(enabled & (UINT32_C(1) << index)))
++			DisableMenuItem(menu, index);
++		at += length + 4;
++		item++;
++	}
++	if (status != noErr || at >= size || item == 0) {
++		CFRelease(menu);
++		return NULL;
++	}
++	return menu;
++}
++
++struct grid_menu_bar { unsigned count; MenuRef menus[32]; };
++static g32 grid_bar_handle;
++static struct grid_menu_bar *grid_bar;
++
++// Carbon's resource chain belongs to the mac32 host, not the guest app.
++// Register the original data-fork resource map for subsequent Carbon calls.
++static void open_grid_resource_map(CFURLRef url)
++{
++	static bool opened;
++	if (opened || !url) return;
++	UInt8 path[PATH_MAX];
++	if (!CFURLGetFileSystemRepresentation(url, true, path, sizeof path)) return;
++	pthread_mutex_lock(&resources_lock);
++	FSRef ref;
++	ResFileRefNum file;
++	OSStatus status = FSPathMakeRef(path, &ref, NULL);
++	if (status == noErr) status = FSOpenResourceFile(&ref, 0, NULL, fsRdPerm, &file);
++	if (status == noErr) {
++		UseResFile(file);
++		opened = true; // keep the map in the chain until the process exits
++		LOG("GRID: opened original resource map read-only\n");
++	} else {
++		LOG("GRID: unable to open original resource map: %d\n", (int)status);
++	}
++	pthread_mutex_unlock(&resources_lock);
++}
++
++static void t_GetNewMBar(uint32_t *args, struct hres *r)
++{
++	CFBundleRef bundle = guest_main_cfbundle();
++	CFStringRef bundle_id = bundle ? CFBundleGetIdentifier(bundle) : NULL;
++	if (!bundle_id || !CFEqual(bundle_id, CFSTR("com.feralinteractive.grid.gr"))) return;
++	CFURLRef bar_url = CFBundleCopyResourceURL(bundle, CFSTR("GRID"), CFSTR("rsrc"), NULL);
++	CFURLRef labels_url = CFBundleCopyResourceURL(bundle, CFSTR("Localized"), CFSTR("rsrc"), NULL);
++	NSData *bar_file = bar_url ? [NSData dataWithContentsOfURL:(__bridge NSURL *)bar_url] : nil;
++	NSData *labels_file = labels_url ? [NSData dataWithContentsOfURL:(__bridge NSURL *)labels_url] : nil;
++	NSData *data = grid_menu_resource(bar_file, 'MBAR', (short)A(0));
++	const uint8_t *bytes = data.bytes;
++	struct grid_menu_bar *bar = calloc(1, sizeof *bar);
++	unsigned count = data.length >= 2 ? menu_be16(bytes) : 0;
++	if (bar && count > 0 && count <= 32 && data.length == 2 + count * 2) {
++		for (unsigned i = 0; i < count; i++) {
++			MenuID id = (MenuID)menu_be16(bytes + 2 + i * 2);
++			NSData *labels = grid_menu_resource(labels_file, 'MENU', id);
++			NSData *commands = grid_menu_resource(bar_file, 'xmnu', id);
++			MenuRef menu = make_grid_menu(id, labels, commands);
++			if (!menu) {
++				LOG("GRID: could not build menu %d (MENU %zu bytes, xmnu %zu bytes)\n",
++				    id, (size_t)labels.length, (size_t)commands.length);
++				break;
++			}
++			bar->menus[bar->count++] = menu;
++		}
++	}
++	if (bar && count && bar->count == count) open_grid_resource_map(bar_url);
++	if (bar_url) CFRelease(bar_url);
++	if (labels_url) CFRelease(labels_url);
++	if (!bar || bar->count != count || !count) {
++		if (bar) for (unsigned i = 0; i < bar->count; i++) CFRelease(bar->menus[i]);
++		free(bar);
++		LOG("GRID: unable to build Carbon menu bar resource %d (%zu bar bytes, %zu localization bytes)\n",
++		    (short)A(0), (size_t)bar_file.length, (size_t)labels_file.length);
++		return;
++	}
++	// GetNewMBar/SetMenuBar are paired once by GRID at startup.
++	if (grid_bar) for (unsigned i = 0; i < grid_bar->count; i++) CFRelease(grid_bar->menus[i]);
++	free(grid_bar);
++	grid_bar = bar;
++	if (!grid_bar_handle) grid_bar_handle = gcalloc(1, sizeof(g32));
++	LOG("GRID: loaded %u menus from Carbon menu bar resource %d\n", count, (short)A(0));
++	RET(grid_bar_handle);
++}
++
++static void t_SetMenuBar(uint32_t *args, struct hres *r)
++{
++	if (!grid_bar || A(0) != grid_bar_handle) return;
++	ClearMenuBar();
++	for (unsigned i = 0; i < grid_bar->count; i++) InsertMenu(grid_bar->menus[i], 0);
++	LOG("GRID: installed %u Carbon menus\n", grid_bar->count);
++	if (verbose) {
++		MenuRef root = AcquireRootMenu();
++		const MenuCommand commands[] = {'abou', 'tsst', 'tfls', 'tpfl'};
++		for (unsigned i = 0; root && i < sizeof commands / sizeof commands[0]; i++) {
++			MenuRef menu = NULL;
++			MenuItemIndex item = 0;
++			if (GetIndMenuItemWithCommandID(root, commands[i], 1, &menu, &item) == noErr)
++				LOG("GRID: installed Carbon command %#x at item %u\n", commands[i], item);
++		}
++		if (root) CFRelease(root);
++	}
++}
+ 
+ // Modern HIToolbox no longer provides the Carbon Help Manager menu.
+ static OSStatus w_HMGetHelpMenu(MenuRef *out_menu, MenuItemIndex *first_custom_item)
+@@ -1025,7 +1323,13 @@ static void t_CreateStandardAlert(uint32_t *args, struct hres *r)
+ 		if (host.version == kStdCFStringAlertVersionTwo) host.icon = hobj_unwrap(guest->icon);
+ 	}
+ 	DialogRef dialog = NULL;
+-	OSStatus status = CreateStandardAlert((AlertType)A(0), hobj_unwrap(A(1)), hobj_unwrap(A(2)),
++	CFStringRef title = hobj_unwrap(A(1)), detail = hobj_unwrap(A(2));
++	if (verbose && getenv("MAC32_TRACE_CARBON_ALERT")) {
++		const char *text = [(__bridge NSString *)title UTF8String];
++		const char *body = [(__bridge NSString *)detail UTF8String];
++		LOG("Carbon: standard alert: %s | %s\n", text ?: "", body ?: "");
++	}
++	OSStatus status = CreateStandardAlert((AlertType)A(0), title, detail,
+ 					      guest ? &host : NULL, &dialog);
+ 	U32(A(4)) = status == noErr ? hobj_wrap(dialog) : 0;
+ 	RET(status);
+@@ -1184,6 +1488,29 @@ static void unpack_catalog_info(FSCatalogInfo *host, const unsigned char *guest,
+ 	}
+ }
+ 
++static OSStatus w_GetIconRef(int16_t volume, OSType creator, OSType type, IconRef *out_icon)
++{
++	if (!out_icon) return paramErr;
++	*out_icon = NULL;
++	return GetIconRef(volume, creator, type, out_icon);
++}
++
++static void t_GetIconRefFromFileInfo(uint32_t *args, struct hres *r)
++{
++	if (!A(6)) { RET(paramErr); return; }
++	FSCatalogInfo info;
++	if (A(4)) unpack_catalog_info(&info, G2H(A(4)), A(3));
++	IconRef icon = NULL;
++	SInt16 label = 0;
++	OSStatus status = GetIconRefFromFileInfo(G2H(A(0)), A(1), G2H(A(2)), A(3),
++		A(4) ? &info : NULL, A(5), &icon, A(7) ? &label : NULL);
++	const g32 guest_icon = status == noErr ? hobj_wrap(icon) : 0;
++	memcpy(G2H(A(6)), &guest_icon, sizeof guest_icon);
++	if (status == noErr && A(7)) memcpy(G2H(A(7)), &label, sizeof label);
++	LOG("Carbon: GetIconRefFromFileInfo = %d, icon %#x\n", (int)status, guest_icon);
++	RET(status);
++}
++
+ static void t_FSCreateFileUnicode(uint32_t *args, struct hres *r)
+ {
+ 	FSCatalogInfo info;
+@@ -1363,6 +1690,13 @@ static void w_DebugStr(const unsigned char *message)
+ }
+ 
+ static struct hfn legacy_fns[] = {
++	R("_GetNewMBar", t_GetNewMBar), R("_SetMenuBar", t_SetMenuBar),
++	G("_DeleteMenu", DeleteMenu, "v:i"), G("_DrawMenuBar", DrawMenuBar, "v:"),
++	R("_EnterMovies", t_EnterMovies), R("_ExitMovies", t_nothing),
++	R("_GetIndResource", t_GetIndResource), R("_GetResource", t_GetResource),
++	R("_ReleaseResource", t_ReleaseResource),
++	G("_CountResources", w_CountResources, "i:u"),
++	G("_FSOpenResourceFile", w_FSOpenResourceFile, "i:pupip"),
+ 	G("_DebugStr", w_DebugStr, "v:p"),
+ 	R("_tcgetattr", t_tcgetattr), R("_tcsetattr", t_tcsetattr),
+ 	R("_fstatvfs", t_fstatvfs), R("_statvfs", t_statvfs),
+@@ -1373,8 +1707,6 @@ static struct hfn legacy_fns[] = {
+ 	G("_SendEventToEventTarget", SendEventToEventTarget, "i:oo"),
+ 	G("_GetApplicationEventTarget", w_GetApplicationEventTarget, "o:"), G("_GetMainEventQueue", w_GetMainEventQueue, "o:"),
+ 	R("_HIObjectCreate", t_HIObjectCreate), R("_HIObjectRegisterSubclass", t_HIObjectRegisterSubclass),
+-	G("_HIObjectCopyClassID", HIObjectCopyClassID, "o:o"),
+-	G("_HIObjectGetEventTarget", HIObjectGetEventTarget, "o:o"),
+ 	R("_CreateEvent", t_CreateEvent), G("_RetainEvent", RetainEvent, "o:o"),
+ 	G("_ReleaseEvent", w_ReleaseEvent, "v:o"), G("_GetEventTime", GetEventTime, "d:o"),
+ 	G("_GetEventClass", w_GetEventClass, "u:o"), G("_GetEventKind", w_GetEventKind, "u:o"),
+@@ -1427,6 +1759,10 @@ static struct hfn legacy_fns[] = {
+ 	R("_PBMakeFSRefSync", t_PBMakeFSRefSync),
+ 	R("_FSCreateFileUnicode", t_FSCreateFileUnicode),
+ 	R("_FSGetCatalogInfo", t_FSGetCatalogInfo), R("_FSGetCatalogInfoBulk", t_FSGetCatalogInfoBulk), R("_FSSetCatalogInfo", t_FSSetCatalogInfo),
++	G("_GetIconRef", w_GetIconRef, "i:iuuO"),
++	R("_GetIconRefFromFileInfo", t_GetIconRefFromFileInfo),
++	G("_AcquireIconRef", AcquireIconRef, "i:o"),
++	G("_X2Fix", X2Fix, "i:d"),
+ 	R("_FSOpenFork", t_FSOpenFork),
+ 	G("_FSDeleteObject", FSDeleteObject, "i:p"), G("_FSFlushFork", FSFlushFork, "i:i"),
+ 	G("_FSMakeFSRefUnicode", FSMakeFSRefUnicode, "i:pupup"),
+diff --git a/src/libc.c b/src/libc.c
+index 8b73161..ae0be04 100644
+--- a/src/libc.c
++++ b/src/libc.c
+@@ -462,6 +462,15 @@ static void t_dlopen(uint32_t *args, struct hres *r)
+ 	handles[nhandles] = img;
+ 	RET(nhandles++ * 16);
+ }
++extern int grid_quicktime_diagnostic(void);
++extern const char *macho_path_of(struct image *);
++
++static void t_grid_sparkle_will_check(uint32_t *args, struct hres *r)
++{
++	LOG("GRID diagnostic: Sparkle will not check for updates; no update wait required\n");
++	RET(0);
++}
++
+ static void t_dlsym(uint32_t *args, struct hres *r)
+ {
+ 	char nm[512];
+@@ -480,6 +489,15 @@ static void t_dlsym(uint32_t *args, struct hres *r)
+ 			return;
+ 		}
+ 		a = macho_dlsym(handles[h / 16], nm);
++		if (a && !strcmp(nm, "_SUSparkleWillCheckForUpdates") && grid_quicktime_diagnostic()) {
++			const char *path = macho_path_of(handles[h / 16]);
++			const char suffix[] = "/Contents/Frameworks/Sparkle.framework/Versions/A/Sparkle";
++			size_t length = strlen(path), suffix_length = sizeof suffix - 1;
++			if (length >= suffix_length && !strcmp(path + length - suffix_length, suffix)) {
++				static struct hfn no_check = R("_SUSparkleWillCheckForUpdates", t_grid_sparkle_will_check);
++				a = hfn_stub(&no_check);
++			}
++		}
+ 	}
+ 	if (!a && h == 0xfffffffe) a = steamclient_default_sym(nm + 1);
+ 	if (!a) snprintf(dlerr, sizeof dlerr, "dlsym: symbol %s not found", nm + 1);
+diff --git a/src/objc.m b/src/objc.m
+index b9d0a48..3a3194c 100644
+--- a/src/objc.m
++++ b/src/objc.m
+@@ -570,6 +570,7 @@ static int ui_on_main(id target, const char *sel)
+ }
+ 
+ extern int showdown_eon_patch_active(void);
++extern int grid_quicktime_diagnostic(void);
+ 
+ static void call_host(id target, Class super_cls, SEL hsel, const char *selname,
+ 		      const uint32_t *ga, struct hres *r, g32 sret)
+@@ -685,8 +686,8 @@ static void call_host(id target, Class super_cls, SEL hsel, const char *selname,
+ 		else [inv invoke];
+ 	} @catch (NSException *e) {
+ 		// guest code cannot catch host exceptions: report where it was thrown
+-		fprintf(stderr, "[mac32] Objective-C exception in -[%s %s]: %s\n", object_getClassName(target), selname,
+-			e.reason.UTF8String);
++		fprintf(stderr, "[mac32] Objective-C exception in -[%s %s]: %s: %s\n", object_getClassName(target), selname,
++			e.name.UTF8String ?: "(unnamed)", e.reason.UTF8String ?: "(no reason)");
+ 		for (NSString *l in e.callStackSymbols) fprintf(stderr, "  %s\n", l.UTF8String);
+ 		extern void print_recent_calls(void);
+ 		print_recent_calls();
+@@ -1011,6 +1012,11 @@ static void msgsend(uint32_t *a, struct hres *r, int kind)
+ 		if (!gc) gc = (void *)(uintptr_t)map_get(&gcls_by_addr, U32(self));
+ 	}
+ 	g32 imp = gc ? find_imp(gc, sel, classmethod, NULL) : 0;
++	if (imp && !classmethod && kind == K_NORMAL && !strcmp(sel, "checkForUpdatesInBackground") &&
++	    !strcmp(gc->name, "SUCarbonUpdater") && grid_quicktime_diagnostic()) {
++		LOG("GRID diagnostic: skipping the legacy Sparkle background feed check for this launch\n");
++		return;
++	}
+ 	if (!imp && gc && !classmethod && !supcls && synth_property(gc, objc_unwrap(self), sel, ga, r)) return;
+ 	if (!imp && !gc && !supcls) imp = host_category_imp(objc_unwrap(self), sel);
+ 	// eON uses performSelector: as an untyped call to a guest getter that
+diff --git a/src/quickdraw.m b/src/quickdraw.m
+index d85d618..13da7f2 100644
+--- a/src/quickdraw.m
++++ b/src/quickdraw.m
+@@ -245,10 +245,17 @@ static void t_RectInRgn(uint32_t *args, struct hres *r)
+ 	RET(S16(a) < S16(b + 4) && S16(b) < S16(a + 4) && S16(a + 2) < S16(b + 6) && S16(b + 2) < S16(a + 6));
+ }
+ static void t_EmptyRgn(uint32_t *args, struct hres *r) { g32 b = rgn_box(A(0)); RET(!b || rect_empty(b)); }
++int qd_copy_region_bounds(g32 region, void *bounds)
++{
++	g32 box = rgn_box(region);
++	if (!box) return 0;
++	memcpy(bounds, G2H(box), 8);
++	return 1;
++}
++
+ static void t_GetRegionBounds(uint32_t *args, struct hres *r)
+ {
+-	g32 b = rgn_box(A(0));
+-	if (A(1)) { if (b) memcpy(G2H(A(1)), G2H(b), 8); else put_rect(A(1), 0, 0, 0, 0); }
++	if (A(1) && !qd_copy_region_bounds(A(0), G2H(A(1)))) put_rect(A(1), 0, 0, 0, 0);
+ 	RET(A(1));
+ }
+ static void t_SetRect(uint32_t *args, struct hres *r)
+diff --git a/src/thunks.h b/src/thunks.h
+index 8d3fe71..4f9b773 100644
+--- a/src/thunks.h
++++ b/src/thunks.h
+@@ -54,6 +54,7 @@ void thunks_apple_events_init(void);
+ void thunks_carbon_windows_init(void);
+ void thunks_carbon_init(void);
+ void thunks_qd_init(void);
++int qd_copy_region_bounds(g32 region, void *bounds); // copies an eight-byte QuickDraw Rect
+ 
+ // raw thunk helpers
+ #define A(i) (args[i])

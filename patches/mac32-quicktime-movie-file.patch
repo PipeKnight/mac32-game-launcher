@@ -1,0 +1,58 @@
+diff --git a/src/legacy.m b/src/legacy.m
+index a449bb3..aab5329 100644
+--- a/src/legacy.m
++++ b/src/legacy.m
+@@ -2613,21 +2613,39 @@ static void t_FSSetCatalogInfo(uint32_t *args, struct hres *r)
+ 	RET(FSSetCatalogInfo(G2H(A(0)), A(1), &info));
+ }
+ 
+-static void t_FSOpenFork(uint32_t *args, struct hres *r)
++static OSStatus open_guest_fork(const FSRef *ref, UniCharCount length, const UniChar *name,
++	SInt8 permission, void *output)
+ {
+-	if (!A(4)) { RET(paramErr); return; }
++	if (!output) return paramErr;
+ 	// The host uses a four-byte fork reference. The guest output is two bytes.
+ 	FSIORefNum fork;
+-	OSStatus status = FSOpenFork(G2H(A(0)), A(1), G2H(A(2)), (SInt8)A(3), &fork);
++	OSStatus status = FSOpenFork(ref, length, name, permission, &fork);
+ 	if (status == noErr && (fork < INT16_MIN || fork > INT16_MAX)) {
+ 		FSCloseFork(fork);
+ 		status = tmfoErr;
+ 	}
+ 	if (status == noErr) {
+ 		int16_t guest = (int16_t)fork;
+-		memcpy(G2H(A(4)), &guest, sizeof guest);
++		memcpy(output, &guest, sizeof guest);
+ 	}
+-	RET(status);
++	return status;
++}
++
++static void t_FSOpenFork(uint32_t *args, struct hres *r)
++{
++	RET(open_guest_fork(G2H(A(0)), A(1), G2H(A(2)), (SInt8)A(3), G2H(A(4))));
++}
++
++static int w_OpenMovieFile(const unsigned char *spec, void *output, int8_t permission)
++{
++	if (!spec || spec[6] > 63 || !output) return paramErr;
++	if (permission != fsRdPerm) return unimpErr;
++	FSRef ref;
++	OSStatus status = w_FSpMakeFSRef(spec, &ref);
++	if (status == noErr)
++		status = open_guest_fork(&ref, 0, NULL, permission, output);
++	LOG("QuickTime: OpenMovieFile \"%.*s\" -> %d\n", spec[6], spec + 7, (int)status);
++	return status;
+ }
+ 
+ static int w_FSIterateForks(const FSRef *ref, CatPositionRec *iterator, HFSUniStr255 *name,
+@@ -3020,6 +3038,8 @@ static struct hfn legacy_fns[] = {
+ 	G("_AcquireIconRef", AcquireIconRef, "i:o"),
+ 	G("_X2Fix", X2Fix, "i:d"),
+ 	R("_FSOpenFork", t_FSOpenFork),
++	G("_OpenMovieFile", w_OpenMovieFile, "i:ppi"),
++	G("_CloseMovieFile", FSCloseFork, "i:i"),
+ 	G("_GetEOF", w_GetEOF, "i:ip"),
+ 	G("_SetFPos", w_SetFPos, "i:iui"),
+ 	G("_FSRead", w_FSRead, "i:ipp"),

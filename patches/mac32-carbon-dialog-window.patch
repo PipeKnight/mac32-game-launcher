@@ -1,0 +1,103 @@
+diff --git a/src/carbon_windows.m b/src/carbon_windows.m
+--- a/src/carbon_windows.m
++++ b/src/carbon_windows.m
+@@ -26,6 +26,8 @@
+ extern OSStatus SetWindowGroup(WindowRef, WindowGroupRef);
+ extern void ShowWindow(WindowRef);
+ extern void HideWindow(WindowRef);
++extern void BringToFront(WindowRef);
++extern OSStatus ChangeWindowAttributes(WindowRef, WindowAttributes, WindowAttributes);
+ extern void DisposeWindow(WindowRef);
+ extern OSStatus GetControlByID(WindowRef, const ControlID *, ControlRef *);
+ extern OSStatus SetControlID(ControlRef, const ControlID *);
+@@ -101,6 +103,13 @@
+ }
+ 
+ static char native_nib_window_key;
++
++void mac32_mark_native_carbon_window(WindowRef window)
++{
++	if (window)
++		objc_setAssociatedObject((id)window, &native_nib_window_key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++}
++
+ // Carbon's front-to-back list includes hidden windows. AppKit's orderedWindows
+ // drops them, so it cannot be used to walk a list while hiding or showing it.
+ static NSMutableArray<NSWindow *> *carbon_window_order;
+@@ -1508,7 +1517,15 @@
+ 	NSWindow *window = cocoa_window(handle);
+ 	move_carbon_window(window, 0);
+ 	[window makeKeyAndOrderFront:nil];
++}
++
++static void w_BringToFront(void *handle)
++{
++	WindowRef native = native_nib_window(handle);
++	if (native) BringToFront(native);
++	else w_ShowWindow(handle);
+ }
++
+ static Boolean w_IsWindowVisible(void *handle)
+ {
+ 	WindowRef native = native_nib_window(handle);
+@@ -1641,6 +1658,8 @@
+ 
+ static OSStatus w_ChangeWindowAttributes(void *handle, uint32_t set, uint32_t clear)
+ {
++	WindowRef native = native_nib_window(handle);
++	if (native) return ChangeWindowAttributes(native, set, clear);
+ 	Mac32CarbonWindow *window = (Mac32CarbonWindow *)cocoa_window(handle);
+ 	if (![window isKindOfClass:[Mac32CarbonWindow class]]) return paramErr;
+ 	window.carbonAttributes = (window.carbonAttributes & ~clear) | set;
+@@ -3519,7 +3538,7 @@
+ 		WindowRef window = NULL;
+ 		status = CreateWindowFromNib(ref, name, &window);
+ 		if (status == noErr && window) {
+-			objc_setAssociatedObject((id)window, &native_nib_window_key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++			mac32_mark_native_carbon_window(window);
+ 			*out = window;
+ 		}
+ 	};
+@@ -3571,7 +3590,7 @@
+ 	G("_SetWindowAlpha", w_SetWindowAlpha, "i:of"),
+ 	G("_GetWindowAlpha", w_GetWindowAlpha, "i:op"),
+ 	G("_IsWindowActive", w_IsWindowActive, "b:o"),
+-	G("_BringToFront", w_ShowWindow, "v:o"),
++	G("_BringToFront", w_BringToFront, "v:o"),
+ 	G("_SendBehind", w_SendBehind, "v:oo"),
+ 	R("_NewCWindow", t_NewCWindow),
+ 	G("_GetWindowPort", w_GetWindowPort, "o:o"),
+diff --git a/src/legacy.m b/src/legacy.m
+--- a/src/legacy.m
++++ b/src/legacy.m
+@@ -1490,6 +1490,8 @@
+ extern OSStatus CreateStandardAlert(AlertType type, CFStringRef title, CFStringRef detail,
+ 				    const AlertStdCFStringAlertParamRec *params, DialogRef *dialog);
+ extern OSStatus RunStandardAlert(DialogRef dialog, ModalFilterUPP filter, DialogItemIndex *item);
++extern WindowRef GetDialogWindow(DialogRef dialog);
++extern void mac32_mark_native_carbon_window(WindowRef window);
+ 
+ struct __attribute__((packed, aligned(2))) alert_params32 {
+ 	uint32_t version;
+@@ -1574,6 +1576,13 @@
+ {
+ 	if (filter) return unimpErr;
+ 	return RunStandardAlert(dialog, NULL, item);
++}
++
++static WindowRef w_GetDialogWindow(DialogRef dialog)
++{
++	WindowRef window = dialog ? GetDialogWindow(dialog) : NULL;
++	mac32_mark_native_carbon_window(window);
++	return window;
+ }
+ 
+ struct __attribute__((packed, aligned(2))) pascal_alert_params32 {
+@@ -3003,6 +3012,7 @@
+ 	R("_GetStandardAlertDefaultParams", t_GetStandardAlertDefaultParams),
+ 	R("_CreateStandardAlert", t_CreateStandardAlert),
+ 	G("_RunStandardAlert", w_RunStandardAlert, "i:oup"),
++	G("_GetDialogWindow", w_GetDialogWindow, "o:o"),
+ 	G("_StandardAlert", w_StandardAlert, "i:ipppp"),
+ 	G("_GetDateTime", w_GetDateTime, "v:p"),
+ 	G("_LongSecondsToDate", w_LongSecondsToDate, "v:pp"),

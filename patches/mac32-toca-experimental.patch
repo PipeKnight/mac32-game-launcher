@@ -1,0 +1,1718 @@
+diff --git a/src/apple.m b/src/apple.m
+index 43ad7fd..86c0465 100644
+--- a/src/apple.m
++++ b/src/apple.m
+@@ -17,13 +17,25 @@
+ 
+ // Boolean / OSErr results: the host leaves junk above the low byte/half
+ static int w_CFBooleanGetValue(CFBooleanRef b) { return CFBooleanGetValue(b) ? 1 : 0; }
+-int grid_quicktime_diagnostic(void)
++static int quicktime_diagnostic_for_bundle(const char *flag, CFStringRef bundle_id)
+ {
+-	if (!getenv("MAC32_GRID_TRACE_AFTER_QUICKTIME_CHECK")) return 0;
++	if (!getenv(flag)) return 0;
+ 	extern void *guest_main_cfbundle(void);
+ 	CFBundleRef bundle = guest_main_cfbundle();
+ 	CFStringRef identity = bundle ? CFBundleGetIdentifier(bundle) : NULL;
+-	return identity && CFEqual(identity, CFSTR("com.feralinteractive.grid.gr"));
++	return identity && CFEqual(identity, bundle_id);
++}
++
++int grid_quicktime_diagnostic(void)
++{
++	return quicktime_diagnostic_for_bundle("MAC32_GRID_TRACE_AFTER_QUICKTIME_CHECK",
++		CFSTR("com.feralinteractive.grid.gr"));
++}
++
++int toca_quicktime_diagnostic(void)
++{
++	return quicktime_diagnostic_for_bundle("MAC32_TOCA_TRACE_AFTER_QUICKTIME_CHECK",
++		CFSTR("ToCA/com.feral.ToCA_HondaCivicDemo"));
+ }
+ 
+ static int w_Gestalt(uint32_t sel, int32_t *resp)
+@@ -32,12 +44,15 @@ static int w_Gestalt(uint32_t sel, int32_t *resp)
+ 	OSErr status = Gestalt(sel, &value);
+ 	if (sel == 'qtim') {
+ 		LOG("Carbon: Gestalt(qtim) returned %d, version %#x\n", status, (unsigned)value);
+-		// Opt-in diagnostic only. Do not advertise an installed QuickTime
+-		// to other guests, or report this as movie support.
++		// Game-specific, opt-in probes. Movie playback remains unavailable.
+ 		if (status && grid_quicktime_diagnostic()) {
+ 			value = 0x03000000;
+ 			status = noErr;
+ 			LOG("GRID diagnostic: reporting QuickTime 3.0 to trace the next call; movie playback is not implemented\n");
++		} else if (status && toca_quicktime_diagnostic()) {
++			value = 0x07000000;
++			status = noErr;
++			LOG("Honda Civic Demo diagnostic: reporting QuickTime 7.0 to trace the next call; movie playback is not implemented\n");
+ 		}
+ 	}
+ 	if (resp) *resp = value;
+@@ -228,13 +243,78 @@ static CFArrayRef w_CGDisplayCopyAllDisplayModes(CGDirectDisplayID display, CFDi
+ 	return modes;
+ }
+ 
+-// the guest gets its own copy of CFData bytes (host memory is above 4 GB)
++static void *allocate_guest_data(CFIndex size, CFOptionFlags hint, void *info)
++{
++	return size > 0 && size <= INT32_MAX ? G2H(gmalloc((uint32_t)size)) : NULL;
++}
++
++static void *resize_guest_data(void *bytes, CFIndex size, CFOptionFlags hint, void *info)
++{
++	if (!size) {
++		gfree(H2G(bytes));
++		return NULL;
++	}
++	return size > 0 && size <= INT32_MAX ? G2H(grealloc(H2G(bytes), (uint32_t)size)) : NULL;
++}
++
++static void free_guest_data(void *bytes, void *info)
++{
++	gfree(H2G(bytes));
++}
++
++static CFAllocatorRef guest_data_allocator;
++
++static void init_guest_data_allocator(void)
++{
++	CFAllocatorContext context = {
++		.allocate = allocate_guest_data,
++		.reallocate = resize_guest_data,
++		.deallocate = free_guest_data,
++	};
++	guest_data_allocator = CFAllocatorCreate(kCFAllocatorSystemDefault, &context);
++	if (!guest_data_allocator) die("could not create the CFData guest allocator");
++}
++
++static CFAllocatorRef writable_data_allocator(CFAllocatorRef requested)
++{
++	if (!requested) requested = CFAllocatorGetDefault();
++	if (requested != kCFAllocatorSystemDefault) return requested;
++	static pthread_once_t once = PTHREAD_ONCE_INIT;
++	pthread_once(&once, init_guest_data_allocator);
++	return guest_data_allocator;
++}
++
++// CoreFoundation owns the object and reallocates/frees its guest-visible storage.
++static CFMutableDataRef w_CFDataCreateMutable(CFAllocatorRef allocator, int32_t capacity)
++{
++	return CFDataCreateMutable(writable_data_allocator(allocator), capacity);
++}
++
++static CFMutableDataRef w_CFDataCreateMutableCopy(CFAllocatorRef allocator, int32_t capacity, CFDataRef data)
++{
++	return CFDataCreateMutableCopy(writable_data_allocator(allocator), capacity, data);
++}
++
++static UInt8 *w_CFDataGetMutableBytePtr(CFMutableDataRef data)
++{
++	UInt8 *bytes = CFDataGetMutableBytePtr(data);
++	if ((uintptr_t)bytes >= LOW_END)
++		die("CFDataGetMutableBytePtr: storage is outside the guest address space");
++	return bytes;
++}
++
+ static void t_CFDataGetBytePtr(uint32_t *args, struct hres *r)
+ {
+ 	CFDataRef d = hobj_unwrap(A(0));
++	const UInt8 *bytes = CFDataGetBytePtr(d);
++	if (bytes && (uintptr_t)bytes < LOW_END) {
++		RET(H2G(bytes));
++		return;
++	}
++	// Host-created immutable data may still need a read-only guest copy.
+ 	CFIndex n = CFDataGetLength(d);
+ 	g32 g = gmalloc((uint32_t)n + 1);	// leaks with the CFData; fine for config blobs
+-	memcpy(G2H(g), CFDataGetBytePtr(d), (size_t)n);
++	if (n) memcpy(G2H(g), bytes, (size_t)n);
+ 	RET(g);
+ }
+ 
+@@ -842,6 +922,9 @@ static struct hfn apple[] = {
+ 	G("_CFArrayGetValueAtIndex", w_CFArrayGetValueAtIndex, "o:oi"),
+ 	G("_CFBooleanGetValue", w_CFBooleanGetValue, "i:o"),
+ 	R("_CFDataGetBytePtr", t_CFDataGetBytePtr),
++	G("_CFDataGetMutableBytePtr", w_CFDataGetMutableBytePtr, "p:o"),
++	G("_CFDataCreateMutable", w_CFDataCreateMutable, "o:oi"),
++	G("_CFDataCreateMutableCopy", w_CFDataCreateMutableCopy, "o:oio"),
+ 	G("_CFDataGetLength", w_CFDataGetLength, "i:o"),
+ 	G("_CFDictionaryGetValue", CFDictionaryGetValue, "o:oo"),
+ 	R("_CFNumberGetValue", t_CFNumberGetValue), R("_CFNumberCreate", t_CFNumberCreate),
+@@ -902,6 +985,9 @@ static struct hfn apple[] = {
+ 	G("_CFPreferencesAppSynchronize", w_CFPreferencesAppSynchronize, "i:o"),
+ 	G("_CFLocaleCopyCurrent", CFLocaleCopyCurrent, "o:"), G("_CFLocaleGetIdentifier", CFLocaleGetIdentifier, "o:o"),
+ 	G("_CFLocaleCopyPreferredLanguages", CFLocaleCopyPreferredLanguages, "o:"),
++	G("_LocaleRefFromLocaleString", LocaleRefFromLocaleString, "i:pO"),
++	G("_LocaleRefGetPartString", LocaleRefGetPartString, "i:ouup"),
++	G("_LocaleStringToLangAndRegionCodes", LocaleStringToLangAndRegionCodes, "i:ppp"),
+ 	G("_CFAbsoluteTimeGetCurrent", CFAbsoluteTimeGetCurrent, "d:"),
+ 	R("_CFAbsoluteTimeGetGregorianDate", t_CFAbsoluteTimeGetGregorianDate),
+ 	R("_CFGregorianDateGetAbsoluteTime", t_CFGregorianDateGetAbsoluteTime),
+diff --git a/src/carbon_windows.m b/src/carbon_windows.m
+index 33af33f..65ee01e 100644
+--- a/src/carbon_windows.m
++++ b/src/carbon_windows.m
+@@ -9,6 +9,8 @@
+ @interface Mac32CarbonWindow : NSWindow
+ @property uint32_t carbonClass;
+ @property uint32_t carbonAttributes;
++// Carbon ownership is independent of AppKit's temporary references.
++@property uint32_t carbonRetainCount;
+ @property(nonatomic, retain) NSButton *carbonCancelButton;
+ @end
+ 
+@@ -236,14 +238,59 @@ static EventRef create_carbon_control_event(id control, UInt32 kind, EventTime t
+ 	return event;
+ }
+ 
++static char control_command_id_key;
++
++// The native targets for Cocoa controls do not belong to a Carbon view tree.
++// Reproduce the parent traversal without allowing each target to propagate twice.
++static OSStatus send_from_cocoa_control(EventRef event, NSView *control, EventTargetRef target)
++{
++	OSStatus status = SendEventToEventTargetWithOptions(event, target, kEventTargetDontPropagate);
++	for (NSView *parent = control.superview; parent && status == eventNotHandledErr;
++	     parent = parent.superview) {
++		EventTargetRef parent_target = carbon_target(parent);
++		if (parent_target)
++			status = SendEventToEventTargetWithOptions(event, parent_target, kEventTargetDontPropagate);
++	}
++	if (status == eventNotHandledErr && control.window) {
++		EventTargetRef window_target = w_GetWindowEventTarget(control.window);
++		if (window_target)
++			status = SendEventToEventTargetWithOptions(event, window_target, kEventTargetDontPropagate);
++	}
++	if (status == eventNotHandledErr)
++		status = SendEventToEventTarget(event, GetApplicationEventTarget());
++	return status;
++}
++
++static void send_carbon_control_command(NSView *control, EventTargetRef target)
++{
++	NSNumber *stored = objc_getAssociatedObject(control, &control_command_id_key);
++	if (!stored) return;
++	HICommandExtended command = {
++		.attributes = kHICommandFromControl,
++		.commandID = stored.unsignedIntValue,
++		.source.control = (ControlRef)control,
++	};
++	EventRef event = NULL;
++	if (CreateEvent(NULL, kEventClassCommand, kEventCommandProcess, GetCurrentEventTime(),
++			kEventAttributeUserEvent, &event) != noErr) return;
++	OSStatus status = SetEventParameter(event, kEventParamDirectObject, typeHICommand,
++		sizeof command, &command);
++	if (status == noErr) status = send_from_cocoa_control(event, control, target);
++	LOG("Carbon: control command %#x -> %d\n", command.commandID, (int)status);
++	ReleaseEvent(event);
++}
++
+ static void send_carbon_control_hit(id control, ControlPartCode part)
+ {
+ 	EventTargetRef target = w_GetControlEventTarget(control);
+ 	EventRef event = target ? create_carbon_control_event(control, kEventControlHit, GetCurrentEventTime()) : NULL;
+ 	if (!event) return;
++	[control retain];
+ 	SetEventParameter(event, kEventParamControlPart, typeControlPartCode, sizeof part, &part);
+-	SendEventToEventTarget(event, target);
++	send_from_cocoa_control(event, control, target);
+ 	ReleaseEvent(event);
++	send_carbon_control_command(control, target);
++	[control release];
+ }
+ 
+ @interface Mac32CarbonButton : NSButton
+@@ -304,14 +351,47 @@ static void send_carbon_control_hit(id control, ControlPartCode part)
+ @property g32 carbonDraw;
+ @end
+ 
++static __thread NSView *carbon_drawing_pane;
++
+ @implementation Mac32CarbonUserPane
+ - (void)drawRect:(NSRect)dirtyRect
+ {
+-	if (self.carbonDraw)
+-		gcall(self.carbonDraw, 2, hobj_wrap(self), (uint32_t)kControlEntireControl);
++	if (!self.carbonDraw) return;
++	NSView *previous_pane = carbon_drawing_pane;
++	carbon_drawing_pane = self;
++	gcall(self.carbonDraw, 2, hobj_wrap(self), (uint32_t)kControlEntireControl);
++	carbon_drawing_pane = previous_pane;
+ }
+ @end
+ 
++static NSRect carbon_pane_drawing_rect(const Rect *bounds)
++{
++	NSView *parent = carbon_drawing_pane.superview;
++	CGFloat y = parent.flipped ? bounds->top : NSMaxY(parent.bounds) - bounds->bottom;
++	NSRect rect = NSMakeRect(bounds->left, y, bounds->right - bounds->left, bounds->bottom - bounds->top);
++	return [carbon_drawing_pane convertRect:rect fromView:parent];
++}
++
++static void w_EraseRect(const Rect *bounds)
++{
++	CGContextRef context = NSGraphicsContext.currentContext.CGContext;
++	if (!context || !carbon_drawing_pane || !bounds) return;
++	CGContextSaveGState(context);
++	CGContextSetFillColorWithColor(context, NSColor.windowBackgroundColor.CGColor);
++	CGContextFillRect(context, carbon_pane_drawing_rect(bounds));
++	CGContextRestoreGState(context);
++}
++
++static int w_PlotIconRef(const Rect *bounds, IconAlignmentType alignment, IconTransformType transform,
++	IconServicesUsageFlags usage, IconRef icon)
++{
++	CGContextRef context = NSGraphicsContext.currentContext.CGContext;
++	if (!bounds || !icon) return paramErr;
++	if (!context || !carbon_drawing_pane) return unimpErr;
++	CGRect rect = carbon_pane_drawing_rect(bounds);
++	return (OSErr)PlotIconRefInContext(context, &rect, alignment, transform, NULL, kPlotIconRefNormalFlags, icon);
++}
++
+ @interface Mac32CarbonStaticText : NSTextField
+ @end
+ 
+@@ -343,6 +423,18 @@ static NSTextField *carbon_text_field(id handle)
+ @implementation Mac32CarbonGroupBox
+ @end
+ 
++@interface Mac32CarbonCheckGroupBox : Mac32CarbonGroupBox
++@property(nonatomic, assign) Mac32CarbonCheckBox *titleCheckBox;
++- (void)sendCarbonHit:(id)sender;
++@end
++
++@implementation Mac32CarbonCheckGroupBox
++- (void)sendCarbonHit:(id)sender
++{
++	send_carbon_control_hit(self, kControlButtonPart);
++}
++@end
++
+ @interface Mac32CarbonSeparator : NSBox
+ @end
+ 
+@@ -662,6 +754,7 @@ static OSStatus create_carbon_window(uint32_t window_class, uint32_t mask,
+ 	[window setFrame:[window frameRectForContentRect:content] display:NO];
+ 	window.carbonClass = window_class;
+ 	window.carbonAttributes = mask;
++	window.carbonRetainCount = 1;
+ 	window.releasedWhenClosed = NO;
+ 	const char *bridge = getenv("MAC32_GRID2_COMPAT_STARTUP");
+ 	if (bridge && !strcmp(bridge, "1")) install_carbon_key_monitor();
+@@ -877,8 +970,35 @@ static void w_SendBehind(void *handle, void *behind)
+ static void w_DisposeWindow(void *handle)
+ {
+ 	NSWindow *window = cocoa_window(handle);
++	BOOL carbon_window = [window isKindOfClass:[Mac32CarbonWindow class]];
++	if (carbon_window) {
++		Mac32CarbonWindow *carbon = (Mac32CarbonWindow *)window;
++		if (!carbon.carbonRetainCount) return;
++		carbon.carbonRetainCount = 0;
++	}
+ 	[window close];
+-	if ([window isKindOfClass:[Mac32CarbonWindow class]]) [window release];
++	if (carbon_window) [window release];
++}
++
++static OSStatus w_RetainWindow(id handle)
++{
++	if (![handle isKindOfClass:[Mac32CarbonWindow class]]) return errInvalidWindowRef;
++	Mac32CarbonWindow *window = handle;
++	if (!window.carbonRetainCount) return errInvalidWindowRef;
++	window.carbonRetainCount++;
++	return noErr;
++}
++
++static OSStatus w_ReleaseWindow(id handle)
++{
++	if (![handle isKindOfClass:[Mac32CarbonWindow class]]) return errInvalidWindowRef;
++	Mac32CarbonWindow *window = handle;
++	if (!window.carbonRetainCount) return errInvalidWindowRef;
++	uint32_t remaining = window.carbonRetainCount - 1;
++	LOG("Carbon: ReleaseWindow %u remaining\n", remaining);
++	if (remaining) window.carbonRetainCount = remaining;
++	else w_DisposeWindow(window);
++	return noErr;
+ }
+ 
+ static OSStatus w_HIWindowChangeClass(void *handle, uint32_t window_class)
+@@ -1042,6 +1162,8 @@ static CFStringRef w_HIObjectCopyClassID(id handle)
+ 		class_id = kHITextFieldClassID;
+ 	else if ([view isKindOfClass:[Mac32CarbonTabs class]])
+ 		class_id = kHITabbedViewClassID;
++	else if ([view isKindOfClass:[Mac32CarbonCheckGroupBox class]])
++		class_id = CFSTR("com.apple.HICheckBoxGroup");
+ 	else if ([view isKindOfClass:[Mac32CarbonGroupBox class]])
+ 		class_id = kHIGroupBoxClassID;
+ 	else if ([view isKindOfClass:[Mac32CarbonSeparator class]])
+@@ -1085,6 +1207,8 @@ static OSStatus w_GetControlKind(id handle, ControlKind *kind)
+ 		type = kControlKindEditUnicodeText;
+ 	} else if ([view isKindOfClass:[Mac32CarbonTabs class]]) {
+ 		type = kControlKindTabs;
++	} else if ([view isKindOfClass:[Mac32CarbonCheckGroupBox class]]) {
++		type = 'cgrp';
+ 	} else if ([view isKindOfClass:[Mac32CarbonGroupBox class]]) {
+ 		type = kControlKindGroupBox;
+ 	} else if ([view isKindOfClass:[Mac32CarbonSeparator class]]) {
+@@ -1113,13 +1237,20 @@ static int32_t root_control_scalar(id handle, const char *field)
+ 	return 0;
+ }
+ 
++static Mac32CarbonCheckBox *control_check_box(id handle)
++{
++	if ([handle isKindOfClass:[Mac32CarbonCheckGroupBox class]])
++		return [(Mac32CarbonCheckGroupBox *)handle titleCheckBox];
++	return [handle isKindOfClass:[Mac32CarbonCheckBox class]] ? handle : nil;
++}
++
+ static int32_t w_GetControl32BitValue(id handle)
+ {
+ 	if ([handle isKindOfClass:[Mac32CarbonSlider class]]) return [(Mac32CarbonSlider *)handle carbonValue];
+ 	if ([handle isKindOfClass:[Mac32CarbonPopup class]]) return [(Mac32CarbonPopup *)handle carbonValue];
+ 	if ([handle isKindOfClass:[Mac32CarbonTabs class]]) return 0;
+-	if (![handle isKindOfClass:[Mac32CarbonCheckBox class]]) return root_control_scalar(handle, "value");
+-	return [(Mac32CarbonCheckBox *)handle carbonValue];
++	Mac32CarbonCheckBox *checkbox = control_check_box(handle);
++	return checkbox ? checkbox.carbonValue : root_control_scalar(handle, "value");
+ }
+ 
+ static void w_SetControl32BitValue(id handle, int32_t value)
+@@ -1138,12 +1269,12 @@ static void w_SetControl32BitValue(id handle, int32_t value)
+ 		else dispatch_sync(dispatch_get_main_queue(), select_item);
+ 		return;
+ 	}
+-	if (![handle isKindOfClass:[Mac32CarbonCheckBox class]]) {
++	Mac32CarbonCheckBox *checkbox = control_check_box(handle);
++	if (!checkbox) {
+ 		if (handle) LOG("Carbon: SetControl32BitValue unsupported for this control\n");
+ 		return;
+ 	}
+ 	if (value < kControlCheckBoxUncheckedValue || value > kControlCheckBoxMixedValue) return;
+-	Mac32CarbonCheckBox *checkbox = handle;
+ 	void (^set_value)(void) = ^{
+ 		checkbox.carbonValue = value;
+ 		LOG("Carbon: SetControl32BitValue(checkbox) = %d\n", checkbox.carbonValue);
+@@ -1157,7 +1288,7 @@ static int32_t w_GetControl32BitMinimum(id handle)
+ 	if ([handle isKindOfClass:[Mac32CarbonSlider class]]) return (int32_t)[(NSSlider *)handle minValue];
+ 	if ([handle isKindOfClass:[Mac32CarbonPopup class]]) return [(Mac32CarbonPopup *)handle carbonMaximum] ? 1 : 0;
+ 	if ([handle isKindOfClass:[Mac32CarbonTabs class]]) return 0;
+-	if ([handle isKindOfClass:[Mac32CarbonCheckBox class]]) return kControlCheckBoxUncheckedValue;
++	if (control_check_box(handle)) return kControlCheckBoxUncheckedValue;
+ 	return root_control_scalar(handle, "minimum");
+ }
+ 
+@@ -1166,7 +1297,7 @@ static int32_t w_GetControl32BitMaximum(id handle)
+ 	if ([handle isKindOfClass:[Mac32CarbonSlider class]]) return (int32_t)[(NSSlider *)handle maxValue];
+ 	if ([handle isKindOfClass:[Mac32CarbonPopup class]]) return [(Mac32CarbonPopup *)handle carbonMaximum];
+ 	if ([handle isKindOfClass:[Mac32CarbonTabs class]]) return [(Mac32CarbonTabs *)handle carbonMaximum];
+-	if ([handle isKindOfClass:[Mac32CarbonCheckBox class]]) return kControlCheckBoxMixedValue;
++	if (control_check_box(handle)) return kControlCheckBoxMixedValue;
+ 	return root_control_scalar(handle, "maximum");
+ }
+ 
+@@ -1356,8 +1487,6 @@ static OSStatus w_HIViewSetID(id handle, uint32_t signature, int32_t id_number)
+ 	return noErr;
+ }
+ 
+-static char control_command_id_key;
+-
+ static OSStatus w_SetControlCommandID(id handle, uint32_t command_id)
+ {
+ 	NSView *view = cocoa_view(handle);
+@@ -1393,6 +1522,20 @@ static OSStatus w_HIViewSetVisible(id handle, Boolean visible)
+ 	return noErr;
+ }
+ 
++static int w_SetControlVisibility(id handle, Boolean visible, Boolean draw)
++{
++	__block OSErr status;
++	void (^set_visibility)(void) = ^{
++		status = w_HIViewSetVisible(handle, visible);
++		if (status != noErr || !draw) return;
++		NSView *view = cocoa_view(handle);
++		if (view.window.visible) [view.superview displayIfNeededInRect:view.frame];
++	};
++	if (NSThread.isMainThread) set_visibility();
++	else dispatch_sync(dispatch_get_main_queue(), set_visibility);
++	return status;
++}
++
+ static Boolean w_HIViewIsLatentlyVisible(id handle)
+ {
+ 	NSView *view = cocoa_view(handle);
+@@ -1587,6 +1730,44 @@ static OSStatus w_CreateGroupBoxControl(id handle, const Rect *bounds, NSString
+ 	return create_box_control(handle, bounds, title, [Mac32CarbonGroupBox class], NSBoxPrimary, out_control);
+ }
+ 
++static OSStatus w_CreateCheckGroupBoxControl(id handle, const Rect *bounds, NSString *title,
++	int32_t initial_value, Boolean primary, Boolean auto_toggle, id *out_control)
++{
++	if (!out_control) return paramErr;
++	*out_control = nil;
++	if (initial_value < kControlCheckBoxUncheckedValue || initial_value > kControlCheckBoxMixedValue)
++		return paramErr;
++	__block id box;
++	void (^create)(void) = ^{
++		OSStatus status = create_box_control(handle, bounds, title,
++			[Mac32CarbonCheckGroupBox class], NSBoxPrimary, &box);
++		if (status != noErr) return;
++		Mac32CarbonCheckGroupBox *group = box;
++		group.titlePosition = NSNoTitle;
++		Mac32CarbonCheckBox *button = [[Mac32CarbonCheckBox alloc] initWithFrame:NSZeroRect];
++		button.buttonType = NSButtonTypeSwitch;
++		button.allowsMixedState = YES;
++		((Mac32CarbonCheckBoxCell *)button.cell).autoToggle = auto_toggle != 0;
++		button.carbonValue = initial_value;
++		button.title = title ?: @"";
++		button.target = group;
++		button.action = @selector(sendCarbonHit:);
++		[button sizeToFit];
++		NSRect frame = button.frame;
++		frame.origin = NSMakePoint(8, NSHeight(group.bounds) - frame.size.height);
++		button.frame = frame;
++		button.autoresizingMask = NSViewMinYMargin;
++		[group addSubview:button];
++		group.titleCheckBox = button;
++		[button release];
++	};
++	if (NSThread.isMainThread) create();
++	else dispatch_sync(dispatch_get_main_queue(), create);
++	if (!box) return paramErr;
++	*out_control = box;
++	return noErr;
++}
++
+ static OSStatus w_CreateSeparatorControl(id handle, const Rect *bounds, id *out_control)
+ {
+ 	return create_box_control(handle, bounds, nil, [Mac32CarbonSeparator class], NSBoxSeparator, out_control);
+@@ -2444,6 +2625,8 @@ static struct hfn carbon_windows_fns[] = {
+ 	G("_GetWindowPort", w_GetWindowPort, "o:o"),
+ 	G("_GetWindowFromPort", w_GetWindowFromPort, "o:o"),
+ 	G("_DisposeWindow", w_DisposeWindow, "v:o"),
++	G("_RetainWindow", w_RetainWindow, "i:o"),
++	G("_ReleaseWindow", w_ReleaseWindow, "i:o"),
+ 	G("_HIWindowChangeClass", w_HIWindowChangeClass, "i:ou"),
+ 	G("_SetWindowClass", w_HIWindowChangeClass, "i:ou"),
+ 	G("_ChangeWindowAttributes", w_ChangeWindowAttributes, "i:ouu"),
+@@ -2462,6 +2645,7 @@ static struct hfn carbon_windows_fns[] = {
+ 	G("_HIViewSetID", w_HIViewSetID, "i:oui"),
+ 	G("_HIGrowBoxViewSetTransparent", w_HIGrowBoxViewSetTransparent, "i:oB"),
+ 	G("_HIViewSetVisible", w_HIViewSetVisible, "i:oB"),
++	G("_SetControlVisibility", w_SetControlVisibility, "i:oBB"),
+ 	G("_HIViewIsLatentlyVisible", w_HIViewIsLatentlyVisible, "b:o"),
+ 	G("_HIViewGetWindow", w_HIViewGetWindow, "o:o"),
+ 	G("_HIViewGetSuperview", w_HIViewGetSuperview, "o:o"),
+@@ -2519,6 +2703,9 @@ static struct hfn carbon_windows_fns[] = {
+ 	G("_CreateTabsControl", w_CreateTabsControl, "i:opuuupO"),
+ 	G("_CreateUserPaneControl", w_CreateUserPaneControl, "i:opuO"),
+ 	G("_CreateGroupBoxControl", w_CreateGroupBoxControl, "i:opoBO"),
++	G("_CreateCheckGroupBoxControl", w_CreateCheckGroupBoxControl, "i:opoiBBO"),
++	G("_EraseRect", w_EraseRect, "v:p"),
++	G("_PlotIconRef", w_PlotIconRef, "i:piiuo"),
+ 	G("_CreateSeparatorControl", w_CreateSeparatorControl, "i:opO"),
+ 	G("_CreateChasingArrowsControl", w_CreateChasingArrowsControl, "i:opO"),
+ 	G("_CreatePopupButtonControl", w_CreatePopupButtonControl, "i:opoiBiiBO"),
+@@ -2581,9 +2768,26 @@ static void *(*native_agl_get_drawable)(void *);
+ static unsigned char (*native_agl_get_cgl)(void *, CGLContextObj *);
+ static unsigned char (*native_agl_destroy)(void *);
+ static unsigned char (*native_agl_update)(void *);
++static void *(*native_agl_query_renderers)(const CGDirectDisplayID *, GLint);
+ 
+ static NSMutableDictionary<NSValue *, NSOpenGLContext *> *agl_views;
+ 
++static void *w_agl_query_renderer_info(const g32 *devices, GLint count)
++{
++	if (count == 0) return native_agl_query_renderers(NULL, 0);
++	CGDirectDisplayID displays[32];
++	if (count < 0 || (size_t)count > sizeof displays / sizeof displays[0] || !devices) return NULL;
++	extern uint32_t qd_display_id(g32 handle);
++	for (GLint i = 0; i < count; i++) {
++		displays[i] = count == 1 && !devices[i] ? CGMainDisplayID() : qd_display_id(devices[i]);
++		if (!displays[i]) return NULL;
++	}
++	void *list = native_agl_query_renderers(displays, count);
++	LOG("AGL: query renderer for %d display(s), first %#x -> %s\n",
++		count, displays[0], list ? "ok" : "no renderers");
++	return list;
++}
++
+ static unsigned char w_agl_set_drawable(void *context, void *drawable)
+ {
+ 	if (!NSThread.isMainThread) {
+@@ -2654,12 +2858,16 @@ static struct hfn agl_functions[] = {
+ 	G("_aglCreateContext", NULL, "o:oo"),
+ 	G("_aglDestroyContext", w_agl_destroy, "b:o"),
+ 	G("_aglDestroyPixelFormat", NULL, "v:o"),
++	G("_aglDestroyRendererInfo", NULL, "v:o"),
++	G("_aglDescribeRenderer", NULL, "b:oip"),
+ 	G("_aglEnable", NULL, "b:ou"),
+ 	G("_aglErrorString", NULL, "S:u"),
+ 	G("_aglGetCGLContext", NULL, "b:oO"),
+ 	G("_aglGetCurrentContext", NULL, "o:"),
+ 	G("_aglGetDrawable", w_agl_get_drawable, "o:o"),
+ 	G("_aglGetError", NULL, "u:"),
++	G("_aglGetVersion", NULL, "v:pp"),
++	G("_aglNextRendererInfo", NULL, "o:o"),
+ 	G("_aglSetCurrentContext", NULL, "b:o"),
+ 	G("_aglSetDrawable", w_agl_set_drawable, "b:oo"),
+ 	G("_aglSetFullScreen", NULL, "b:oiiii"),
+@@ -2685,6 +2893,11 @@ static void register_agl(void)
+ 		if (!function->fn) function->fn = dlsym(framework, function->name + 1);
+ 		if (function->fn) thunk_register(function, 1);
+ 	}
++	native_agl_query_renderers = dlsym(framework, "aglQueryRendererInfoForCGDirectDisplayIDs");
++	if (native_agl_query_renderers) {
++		static struct hfn query = G("_aglQueryRendererInfo", w_agl_query_renderer_info, "o:pi");
++		thunk_register(&query, 1);
++	}
+ }
+ 
+ void thunks_carbon_windows_init(void)
+diff --git a/src/cf_thunks.c b/src/cf_thunks.c
+index 4e35200..083a62b 100644
+--- a/src/cf_thunks.c
++++ b/src/cf_thunks.c
+@@ -133,8 +133,6 @@ static struct hfn cf[] = {
+ 	G("_CFCopyTypeIDDescription", CFCopyTypeIDDescription, "o:u"),
+ 	G("_CFDataAppendBytes", CFDataAppendBytes, "v:opi"),
+ 	G("_CFDataCreateCopy", CFDataCreateCopy, "o:oo"),
+-	G("_CFDataCreateMutable", CFDataCreateMutable, "o:oi"),
+-	G("_CFDataCreateMutableCopy", CFDataCreateMutableCopy, "o:oio"),
+ 	G("_CFDataCreateWithBytesNoCopy", CFDataCreateWithBytesNoCopy, "o:opio"),
+ 	G("_CFDataDeleteBytes", CFDataDeleteBytes, "v:oN"),
+ 	G("_CFDataFind", CFDataFind, "N:ooNu"),
+diff --git a/src/legacy.m b/src/legacy.m
+index 50377b5..c263c36 100644
+--- a/src/legacy.m
++++ b/src/legacy.m
+@@ -30,6 +30,8 @@
+ #include <syslog.h>
+ #include <signal.h>
+ #include <dirent.h>
++#include <fcntl.h>
++#include <unistd.h>
+ #include <termios.h>
+ #include <sys/statvfs.h>
+ #include <ifaddrs.h>
+@@ -40,6 +42,11 @@
+ #define U32(a) (*(uint32_t *)G2H(a))
+ static float F32(uint32_t w) { float f; memcpy(&f, &w, 4); return f; }
+ 
++// These QuickDraw entry points remain exported by the x86-64 host.
++extern void InitCursor(void);
++extern void OffsetRect(Rect *rect, SInt16 horizontal, SInt16 vertical);
++extern void InsetRect(Rect *rect, SInt16 horizontal, SInt16 vertical);
++
+ // ---- crt1 and libgcc of the 10.4 era -----------------------------------------
+ // crt1 calls *mach_init_routine and *_cthread_init_routine if they are set.
+ static void init_zero_ptr(g32 a) { U32(a) = 0; }
+@@ -82,8 +89,10 @@ static void init_tzname(g32 a)
+ 
+ // Resource Manager handles are pointers to master pointers. Preserve that
+ // indirection in guest memory instead of returning a native pointer.
++extern void *guest_main_cfbundle(void);
+ struct indexed_resource {
+ 	g32 handle;
++	uint32_t size;
+ 	Handle native;
+ 	struct indexed_resource *next;
+ };
+@@ -103,6 +112,7 @@ static g32 copy_resource_handle(Handle native)
+ 		return 0;
+ 	}
+ 	item->native = native;
++	item->size = (uint32_t)size;
+ 	item->handle = gcalloc(1, sizeof(g32));
+ 	if (*native && size > 0) {
+ 		SInt8 state = HGetState(native);
+@@ -131,7 +141,95 @@ static void t_GetResource(uint32_t *args, struct hres *r)
+ 	pthread_mutex_unlock(&resources_lock);
+ 	LOG("Carbon: GetResource(%#x, %d) %s\n", A(0), (short)A(1), handle ? "found" : "not found");
+ 	RET(handle);
++}
++
++static void open_honda_resource_map(void)
++{
++	// Called with resources_lock held. Keep the read-only bundle map in the chain.
++	static bool opened;
++	if (opened) return;
++	CFBundleRef bundle = guest_main_cfbundle();
++	CFStringRef identifier = bundle ? CFBundleGetIdentifier(bundle) : NULL;
++	if (!identifier || !CFEqual(identifier, CFSTR("ToCA/com.feral.ToCA_HondaCivicDemo"))) return;
++	CFBundleRefNum file = CFBundleOpenBundleResourceMap(bundle);
++	opened = file != -1;
++	LOG("Honda Civic Demo: bundle resource map %d\n", (int)file);
++}
++
++static void copy_indexed_pascal_string(unsigned char *out, const uint8_t *data, size_t size, int index)
++{
++	if (size < 2 || index <= 0 || index > ((int)data[0] << 8 | data[1])) return;
++	size_t offset = 2;
++	for (int item = 1; item <= index && offset < size; item++) {
++		size_t length = (size_t)data[offset] + 1;
++		if (length > size - offset) return;
++		if (item == index) {
++			memcpy(out, data + offset, length);
++			return;
++		}
++		offset += length;
++	}
++}
++
++static void w_GetIndString(unsigned char *out, int16_t id, int16_t index)
++{
++	if (!out) return;
++	out[0] = 0;
++	if (index <= 0) return;
++	pthread_mutex_lock(&resources_lock);
++	open_honda_resource_map();
++	Handle resource = GetResource('STR#', id);
++	if (resource && !*resource) LoadResource(resource);
++	if (resource && *resource) {
++		SInt8 state = HGetState(resource);
++		HLock(resource);
++		Size size = GetHandleSize(resource);
++		if (size > 0) copy_indexed_pascal_string(out, (const uint8_t *)*resource, (size_t)size, index);
++		HSetState(resource, state);
++	}
+ 	pthread_mutex_unlock(&resources_lock);
++	LOG("Carbon: GetIndString(%d, %d) length %u\n", id, index, out[0]);
++}
++
++static void w_CopyPascalStringToC(const unsigned char *source, char *destination)
++{
++	size_t length = source[0];
++	memmove(destination, source + 1, length);
++	destination[length] = '\0';
++}
++
++static void w_CopyCStringToPascal(const char *source, unsigned char *destination)
++{
++	size_t length = strnlen(source, 255);
++	memmove(destination + 1, source, length);
++	destination[0] = (unsigned char)length;
++}
++
++static void t_GetNamedResource(uint32_t *args, struct hres *r)
++{
++	pthread_mutex_lock(&resources_lock);
++	open_honda_resource_map();
++	const unsigned char *name = G2H(A(1));
++	g32 handle = name ? copy_resource_handle(GetNamedResource(A(0), name)) : 0;
++	pthread_mutex_unlock(&resources_lock);
++	if (name)
++		LOG("Carbon: GetNamedResource(%#x, \"%.*s\") %s\n", A(0), name[0],
++		    name + 1, handle ? "found" : "not found");
++	RET(handle);
++}
++
++int guest_resource_size(g32 handle, uint32_t *size)
++{
++	int found = 0;
++	pthread_mutex_lock(&resources_lock);
++	for (const struct indexed_resource *item = indexed_resources; item; item = item->next) {
++		if (item->handle != handle) continue;
++		*size = item->size;
++		found = 1;
++		break;
++	}
++	pthread_mutex_unlock(&resources_lock);
++	return found;
+ }
+ 
+ static void t_ReleaseResource(uint32_t *args, struct hres *r)
+@@ -1032,7 +1130,6 @@ extern void ClearMenuBar(void);
+ extern void InsertMenu(MenuRef menu, MenuID before);
+ extern void DeleteMenu(MenuID menu_id);
+ extern void DrawMenuBar(void);
+-extern void *guest_main_cfbundle(void);
+ 
+ // The original GRID keeps the bar and command IDs in GRID.rsrc but puts
+ // human-readable MENU resources in the selected localization.
+@@ -1304,6 +1401,15 @@ static void t_GetStandardAlertDefaultParams(uint32_t *args, struct hres *r)
+ 	RET(noErr);
+ }
+ 
++static void trace_standard_alert(CFStringRef title, CFStringRef detail)
++{
++	if (verbose && getenv("MAC32_TRACE_CARBON_ALERT")) {
++		const char *text = [(__bridge NSString *)title UTF8String];
++		const char *body = [(__bridge NSString *)detail UTF8String];
++		LOG("Carbon: standard alert: %s | %s\n", text ?: "", body ?: "");
++	}
++}
++
+ static void t_CreateStandardAlert(uint32_t *args, struct hres *r)
+ {
+ 	if (!A(4)) { RET(paramErr); return; }
+@@ -1324,11 +1430,7 @@ static void t_CreateStandardAlert(uint32_t *args, struct hres *r)
+ 	}
+ 	DialogRef dialog = NULL;
+ 	CFStringRef title = hobj_unwrap(A(1)), detail = hobj_unwrap(A(2));
+-	if (verbose && getenv("MAC32_TRACE_CARBON_ALERT")) {
+-		const char *text = [(__bridge NSString *)title UTF8String];
+-		const char *body = [(__bridge NSString *)detail UTF8String];
+-		LOG("Carbon: standard alert: %s | %s\n", text ?: "", body ?: "");
+-	}
++	trace_standard_alert(title, detail);
+ 	OSStatus status = CreateStandardAlert((AlertType)A(0), title, detail,
+ 					      guest ? &host : NULL, &dialog);
+ 	U32(A(4)) = status == noErr ? hobj_wrap(dialog) : 0;
+@@ -1341,6 +1443,63 @@ static OSStatus w_RunStandardAlert(DialogRef dialog, g32 filter, DialogItemIndex
+ 	return RunStandardAlert(dialog, NULL, item);
+ }
+ 
++struct __attribute__((packed, aligned(2))) pascal_alert_params32 {
++	uint8_t movable, help;
++	g32 filter, default_text, cancel_text, other_text;
++	int16_t default_button, cancel_button;
++	uint16_t position;
++};
++
++_Static_assert(sizeof(struct pascal_alert_params32) == 24, "Carbon i386 Pascal alert layout");
++
++static CFStringRef create_pascal_alert_text(const unsigned char *text)
++{
++	return text ? CFStringCreateWithPascalString(NULL, text, kCFStringEncodingMacRoman) : NULL;
++}
++
++static int w_StandardAlert(int16_t type, const unsigned char *error, const unsigned char *explanation,
++	const struct pascal_alert_params32 *guest, int16_t *item)
++{
++	if (!error || (guest && guest->filter)) return guest && guest->filter ? unimpErr : paramErr;
++	CFStringRef title = create_pascal_alert_text(error);
++	CFStringRef detail = create_pascal_alert_text(explanation);
++	AlertStdCFStringAlertParamRec host = {.version = kStdCFStringAlertVersionOne};
++	CFStringRef strings[3] = {NULL};
++	OSStatus status = title && (!explanation || detail) ? noErr : memFullErr;
++	if (guest && status == noErr) {
++		host.movable = guest->movable;
++		host.helpButton = guest->help;
++		host.defaultButton = guest->default_button;
++		host.cancelButton = guest->cancel_button;
++		host.position = guest->position;
++		const g32 labels[] = {guest->default_text, guest->cancel_text, guest->other_text};
++		CFStringRef *fields[] = {&host.defaultText, &host.cancelText, &host.otherText};
++		for (unsigned i = 0; i < 3; i++) {
++			if (labels[i] == UINT32_MAX) {
++				*fields[i] = (CFStringRef)(intptr_t)-1;
++			} else if (labels[i]) {
++				strings[i] = create_pascal_alert_text(G2H(labels[i]));
++				if (!strings[i]) status = memFullErr;
++				*fields[i] = strings[i];
++			}
++		}
++	}
++	if (status == noErr) {
++		trace_standard_alert(title, detail);
++		DialogRef dialog = NULL;
++		status = CreateStandardAlert(type, title, detail, guest ? &host : NULL, &dialog);
++		LOG("Carbon: StandardAlert create -> %d\n", (int)status);
++		if (status == noErr) {
++			status = RunStandardAlert(dialog, NULL, item);
++			LOG("Carbon: StandardAlert run -> %d\n", (int)status);
++		}
++	}
++	for (unsigned i = 0; i < 3; i++) if (strings[i]) CFRelease(strings[i]);
++	if (detail) CFRelease(detail);
++	if (title) CFRelease(title);
++	return (OSErr)status;
++}
++
+ static int w_GetMenuItemCommandID(MenuRef menu, MenuItemIndex index, MenuCommand *command)
+ {
+ 	return GetMenuItemCommandID(menu, index, command);
+@@ -1367,6 +1526,19 @@ static int w_FixTSMDocument(void *document) { return FixTSMDocument(document); }
+ static int w_UseInputWindow(void *document, int use_window) { return UseInputWindow(document, use_window != 0); }
+ static uint32_t w_MPProcessors(void) { return (uint32_t)[[NSProcessInfo processInfo] activeProcessorCount]; }
+ 
++static g32 w_MPAllocateAligned(uint32_t size, uint8_t alignment, uint32_t options)
++{
++	if (size > kMPMaxAllocSize) return 0;
++	// Carbon takes a log2 alignment, except for the two page aliases.
++	uint32_t boundary = alignment == kMPAllocateVMPageAligned ||
++		alignment == kMPAllocateInterlockAligned ? (uint32_t)getpagesize() :
++		1u << MIN(alignment, kMPAllocateMaxAlignment);
++	g32 block = gmemalign(boundary, size);
++	// Modern Multiprocessing Services honors zero-fill and ignores pool hints.
++	if (block && (options & kMPAllocateClearMask)) memset(G2H(block), 0, size);
++	return block;
++}
++
+ static int w_RemoveEventHandler(EventHandlerRef h) { return RemoveEventHandler(h); }
+ static int w_CallNextEventHandler(EventHandlerCallRef c, EventRef e) { return CallNextEventHandler(c, e); }
+ // (event, name, desiredType, *actualType, bufferSize, *actualSize (ByteCount), data)
+@@ -1376,6 +1548,28 @@ static int event_parameter_is_object(EventParamType type)
+ 	       type == typeMenuRef || type == typeEventRef;
+ }
+ 
++struct __attribute__((packed, aligned(2))) hi_command32 {
++	uint32_t attributes, command_id;
++	g32 source;
++	uint16_t menu_index;
++};
++
++_Static_assert(sizeof(struct hi_command32) == 14, "i386 HICommand layout");
++
++static struct hi_command32 pack_hi_command(const HICommandExtended *host)
++{
++	struct hi_command32 guest = {host->attributes, host->commandID, 0, 0};
++	switch (host->attributes & (kHICommandFromMenu | kHICommandFromControl | kHICommandFromWindow)) {
++	case kHICommandFromMenu:
++		guest.source = hobj_wrap(host->source.menu.menuRef);
++		guest.menu_index = host->source.menu.menuItemIndex;
++		break;
++	case kHICommandFromControl: guest.source = hobj_wrap(host->source.control); break;
++	case kHICommandFromWindow: guest.source = hobj_wrap(host->source.window); break;
++	}
++	return guest;
++}
++
+ static void t_GetEventParameter(uint32_t *args, struct hres *r)
+ {
+ 	ByteCount n = 0;
+@@ -1386,7 +1580,18 @@ static void t_GetEventParameter(uint32_t *args, struct hres *r)
+ 	    GetEventParameter(event, A(1), wanted, &t, 0, NULL, NULL) == noErr)
+ 		wanted = t;
+ 	OSStatus rc;
+-	if (event_parameter_is_object(wanted) || wanted == typeVoidPtr) {
++	if (wanted == typeHICommand) {
++		HICommandExtended command = {0};
++		if (A(6) && A(4) < sizeof(struct hi_command32)) { RET(paramErr); return; }
++		rc = GetEventParameter(event, A(1), wanted, &t, sizeof command, &n, &command);
++		if (rc == noErr) {
++			if (A(6)) {
++				const struct hi_command32 packed = pack_hi_command(&command);
++				memcpy(G2H(A(6)), &packed, sizeof packed);
++			}
++			n = sizeof(struct hi_command32);
++		}
++	} else if (event_parameter_is_object(wanted) || wanted == typeVoidPtr) {
+ 		void *pointer = NULL;
+ 		if (A(6) && A(4) < sizeof(g32)) { RET(paramErr); return; }
+ 		rc = GetEventParameter(event, A(1), wanted, &t, sizeof pointer, &n, &pointer);
+@@ -1416,7 +1621,7 @@ struct process_info32 {
+ 	uint32_t temp_mem, purgeable_temp_mem;
+ };
+ 
+-static OSErr encode_process_spec(const FSRef *ref, g32 out)
++static OSErr encode_process_spec(const FSRef *ref, unsigned char *spec)
+ {
+ 	FSCatalogInfo catalog = {0};
+ 	HFSUniStr255 name;
+@@ -1425,7 +1630,6 @@ static OSErr encode_process_spec(const FSRef *ref, g32 out)
+ 	if (status) return status;
+ 	CFStringRef string = CFStringCreateWithCharacters(NULL, name.unicode, name.length);
+ 	if (!string) return memFullErr;
+-	unsigned char *spec = G2H(out);
+ 	Boolean ok = CFStringGetPascalString(string, spec + 6, 64, kCFStringEncodingMacRoman);
+ 	CFRelease(string);
+ 	if (!ok) return paramErr;
+@@ -1447,16 +1651,13 @@ struct __attribute__((packed, aligned(2))) fs_make_ref32 {
+ _Static_assert(offsetof(struct fs_make_ref32, directory) == 48, "i386 FSRefParam layout");
+ _Static_assert(offsetof(struct fs_make_ref32, output) == 60, "i386 FSRefParam output");
+ 
+-static void t_PBMakeFSRefSync(uint32_t *args, struct hres *r)
++static OSStatus make_ref_from_pascal_name(FSVolumeRefNum volume, UInt32 directory,
++	const unsigned char *path, FSRef *target)
+ {
+-	if (!A(0)) { RET(paramErr); return; }
+-	struct fs_make_ref32 *guest = G2H(A(0));
+-	const unsigned char *path = guest->name ? G2H(guest->name) : NULL;
+-	FSRef *target = guest->output ? G2H(guest->output) : NULL;
+-	if (!target) { guest->result = paramErr; RET(paramErr); return; }
++	if (!target) return paramErr;
+ 
+ 	FSRef parent;
+-	FSRefParam host = {.ioVRefNum = guest->volume, .ioDirID = guest->directory, .newRef = &parent};
++	FSRefParam host = {.ioVRefNum = volume, .ioDirID = directory, .newRef = &parent};
+ 	OSStatus status = PBFSResolveNodeIDSync(&host);
+ 	if (status == noErr && (!path || !path[0])) *target = parent;
+ 	else if (status == noErr) {
+@@ -1470,10 +1671,255 @@ static void t_PBMakeFSRefSync(uint32_t *args, struct hres *r)
+ 			CFRelease(name);
+ 		}
+ 	}
++	return status;
++}
++
++static void t_PBMakeFSRefSync(uint32_t *args, struct hres *r)
++{
++	if (!A(0)) { RET(paramErr); return; }
++	struct fs_make_ref32 *guest = G2H(A(0));
++	OSStatus status = make_ref_from_pascal_name(guest->volume, guest->directory,
++		G2H(guest->name), G2H(guest->output));
+ 	guest->result = (OSErr)status;
+ 	RET(status);
+ }
+ 
++static OSStatus w_FSpMakeFSRef(const unsigned char *spec, FSRef *target)
++{
++	if (!spec || !target || spec[6] > 63) return paramErr;
++	FSVolumeRefNum volume;
++	UInt32 directory;
++	memcpy(&volume, spec, sizeof volume);
++	memcpy(&directory, spec + 2, sizeof directory);
++	return make_ref_from_pascal_name(volume, directory, spec + 6, target);
++}
++
++static OSStatus fsspec_base_ref(FSVolumeRefNum volume, UInt32 directory, FSRef *base)
++{
++	if (directory) return make_ref_from_pascal_name(volume, directory, NULL, base);
++	if (volume) return FSGetVolumeInfo(volume, 0, NULL, 0, NULL, NULL, base);
++	char cwd[PATH_MAX];
++	if (!getcwd(cwd, sizeof cwd)) return dirNFErr;
++	return FSPathMakeRef((const UInt8 *)cwd, base, NULL);
++}
++
++static OSStatus ref_from_file_url(CFURLRef url, FSRef *ref)
++{
++	UInt8 path[PATH_MAX];
++	if (!CFURLGetFileSystemRepresentation(url, true, path, sizeof path)) return bdNamErr;
++	return FSPathMakeRef(path, ref, NULL);
++}
++
++static OSStatus fsspec_from_file_url(CFURLRef url, unsigned char *spec)
++{
++	FSRef ref;
++	OSStatus status = ref_from_file_url(url, &ref);
++	if (status == noErr) return encode_process_spec(&ref, spec);
++	if (status != fnfErr) return status;
++
++	// A missing leaf still has a valid spec if its containing folder exists.
++	CFURLRef parent = CFURLCreateCopyDeletingLastPathComponent(NULL, url);
++	if (!parent) return dirNFErr;
++	status = ref_from_file_url(parent, &ref);
++	CFRelease(parent);
++	if (status) return status == fnfErr ? dirNFErr : status;
++	FSCatalogInfo catalog;
++	status = FSGetCatalogInfo(&ref, kFSCatInfoVolume | kFSCatInfoNodeID | kFSCatInfoNodeFlags,
++		&catalog, NULL, NULL, NULL);
++	if (status) return status;
++	if (!(catalog.nodeFlags & kFSNodeIsDirectoryMask)) return dirNFErr;
++
++	NSString *name = [[(NSURL *)url lastPathComponent] stringByReplacingOccurrencesOfString:@":" withString:@"/"];
++	if (!name.length || !CFStringGetPascalString((CFStringRef)name, spec + 6, 64, kCFStringEncodingMacRoman))
++		return bdNamErr;
++	memcpy(spec, &catalog.volume, 2);
++	memcpy(spec + 2, &catalog.nodeID, 4);
++	return fnfErr;
++}
++
++static OSStatus make_fsspec(FSVolumeRefNum volume, UInt32 directory, const unsigned char *path,
++	unsigned char *spec)
++{
++	BOOL posix = path[0] && path[1] == '/';
++	BOOL absolute = posix || (path[0] && path[1] != ':' && memchr(path + 1, ':', path[0]));
++	FSRef base_ref;
++	OSStatus status = absolute ? noErr : fsspec_base_ref(volume, directory, &base_ref);
++	if (status) return status;
++	if (!path[0]) return encode_process_spec(&base_ref, spec);
++
++	CFStringRef name = CFStringCreateWithPascalString(NULL, path, kCFStringEncodingMacRoman);
++	if (!name) return memFullErr;
++	CFURLRef base = absolute ? NULL : CFURLCreateFromFSRef(NULL, &base_ref);
++	if (!absolute && !base) {
++		CFRelease(name);
++		return dirNFErr;
++	}
++	// CFURL treats a bare HFS name as absolute unless it starts with a colon.
++	NSString *input = !absolute && path[1] != ':' ? [@":" stringByAppendingString:(NSString *)name] : (NSString *)name;
++	CFURLRef url = CFURLCreateWithFileSystemPathRelativeToBase(NULL, (CFStringRef)input,
++		posix ? kCFURLPOSIXPathStyle : kCFURLHFSPathStyle, path[path[0]] == ':', base);
++	if (base) CFRelease(base);
++	CFRelease(name);
++	if (!url) return bdNamErr;
++	status = fsspec_from_file_url(url, spec);
++	CFRelease(url);
++	return status;
++}
++
++static OSStatus w_FSMakeFSSpec(int16_t volume, uint32_t directory, const unsigned char *path,
++	unsigned char *out)
++{
++	if (!out) return paramErr;
++	unsigned char spec[70] = {0};
++	OSStatus status = path ? make_fsspec(volume, directory, path, spec) : paramErr;
++	if (status != noErr && status != fnfErr) memset(spec, 0, sizeof spec);
++	memcpy(out, spec, sizeof spec);
++	if (path) LOG("Carbon: FSMakeFSSpec(%d, %u, \"%.*s\") -> %d\n",
++		volume, directory, path[0], path + 1, (int)status);
++	return status;
++}
++
++static int w_FSpOpenResFile(const unsigned char *spec, int8_t permission)
++{
++	FSRef ref;
++	OSStatus status = w_FSpMakeFSRef(spec, &ref);
++	if (status) return -1;
++	pthread_mutex_lock(&resources_lock);
++	ResFileRefNum file = FSOpenResFile(&ref, permission);
++	if (file == -1 && permission == fsRdPerm) {
++		// Some ports ship resource maps as data-only files.
++		OSErr error = ResError();
++		if (error == eofErr || error == errFSForkNotFound) {
++			ResFileRefNum data_file;
++			if (FSOpenResourceFile(&ref, 0, NULL, permission, &data_file) == noErr)
++				file = data_file;
++		}
++	}
++	if (file < INT16_MIN || file > INT16_MAX) {
++		CloseResFile(file);
++		file = -1;
++	}
++	pthread_mutex_unlock(&resources_lock);
++	LOG("Carbon: FSpOpenResFile -> %d\n", (int)file);
++	return file;
++}
++
++struct __attribute__((packed, aligned(2))) volume_io32 {
++	uint8_t queue_header[16];
++	int16_t result;
++	g32 name;
++	int16_t volume;
++	uint8_t unused[8];
++	g32 buffer;
++	int32_t requested, actual;
++};
++
++struct __attribute__((packed, aligned(2))) volume_parms32 {
++	int16_t version;
++	int32_t attributes;
++	g32 local_handle;
++	int32_t server_address, volume_grade;
++	int16_t foreign_privileges;
++	int32_t extended_attributes;
++	g32 device_id;
++	uint32_t max_name_length;
++};
++
++_Static_assert(offsetof(struct volume_io32, buffer) == 32, "i386 HIOParam buffer");
++_Static_assert(offsetof(struct volume_io32, actual) == 40, "i386 HIOParam actual byte count");
++_Static_assert(sizeof(struct volume_parms32) == 32, "i386 GetVolParmsInfoBuffer layout");
++
++static OSStatus w_PBHGetVolParmsSync(struct volume_io32 *io)
++{
++	if (!io) return paramErr;
++	io->actual = 0;
++	// The refnum form is used by ZonicLib. FSGetVolumeParms has no name input.
++	if (io->name || io->requested < 0 || (io->requested && !io->buffer)) {
++		io->result = paramErr;
++		return paramErr;
++	}
++
++	GetVolParmsInfoBuffer host = {0};
++	OSStatus status = FSGetVolumeParms(io->volume, &host, sizeof host);
++	if (status == noErr) {
++		static const uint32_t version_sizes[] = {
++			0, offsetof(struct volume_parms32, volume_grade),
++			offsetof(struct volume_parms32, extended_attributes),
++			offsetof(struct volume_parms32, device_id),
++			offsetof(struct volume_parms32, max_name_length),
++			sizeof(struct volume_parms32),
++		};
++		unsigned version = host.vMVersion > 0 ? (unsigned)host.vMVersion : 0;
++		if (version > 5) version = 5;
++		uint32_t count = version_sizes[version];
++		if ((uint32_t)io->requested < count) count = (uint32_t)io->requested;
++		struct volume_parms32 guest = {
++			.version = (int16_t)version,
++			.attributes = host.vMAttrib,
++			.server_address = host.vMServerAdr,
++			.volume_grade = host.vMVolumeGrade,
++			.foreign_privileges = host.vMForeignPrivID,
++			.extended_attributes = host.vMExtendedAttributes,
++			.max_name_length = (uint32_t)host.vMMaxNameLength,
++		};
++		// vMLocalHand is private to the host; the public device ID is a C string.
++		if (count >= version_sizes[4] && host.vMDeviceID)
++			guest.device_id = guest_cstr(host.vMDeviceID);
++		if (count) memcpy(G2H(io->buffer), &guest, count);
++		io->actual = (int32_t)count;
++	}
++	io->result = (OSErr)status;
++	LOG("Carbon: PBHGetVolParmsSync volume %d, requested %d, wrote %d -> %d\n",
++		io->volume, io->requested, io->actual, io->result);
++	return io->result;
++}
++
++struct __attribute__((packed, aligned(2))) dir_access32 {
++	uint8_t queue_header[16];
++	int16_t result;
++	g32 name;
++	int16_t volume;
++	uint8_t unused[12];
++	uint32_t owner, group, access, directory;
++};
++
++_Static_assert(offsetof(struct dir_access32, access) == 44, "i386 AccessParam ioACAccess");
++_Static_assert(offsetof(struct dir_access32, directory) == 48, "i386 AccessParam ioDirID");
++
++static OSStatus w_PBHGetDirAccessSync(struct dir_access32 *io)
++{
++	if (!io) return paramErr;
++	FSRef ref;
++	OSStatus status = make_ref_from_pascal_name(io->volume, io->directory, G2H(io->name), &ref);
++	FSCatalogInfo info = {0};
++	if (status == noErr)
++		status = FSGetCatalogInfo(&ref, kFSCatInfoNodeFlags | kFSCatInfoPermissions,
++		    &info, NULL, NULL, NULL);
++	if (status == noErr && !(info.nodeFlags & kFSNodeIsDirectoryMask))
++		status = errFSNotAFolder;
++	UInt8 path[PATH_MAX];
++	if (status == noErr) status = FSRefMakePath(&ref, path, sizeof path);
++	if (status == noErr) {
++		const char *directory = (const char *)path;
++		unsigned mode = info.permissions.mode;
++		uint32_t access = ((mode >> 6) & 7) | (((mode >> 3) & 7) << 8) | ((mode & 7) << 16);
++		if (info.permissions.userID == geteuid()) access |= (uint32_t)kioACAccessOwnerMask;
++		// The effective user bits also reflect ACLs and the current mount's restrictions.
++		if (faccessat(AT_FDCWD, directory, R_OK, AT_EACCESS) == 0)
++			access |= kioACAccessUserReadMask;
++		if (faccessat(AT_FDCWD, directory, W_OK, AT_EACCESS) == 0)
++			access |= kioACAccessUserWriteMask;
++		if (faccessat(AT_FDCWD, directory, X_OK, AT_EACCESS) == 0)
++			access |= kioACAccessUserSearchMask;
++		io->owner = info.permissions.userID;
++		io->group = info.permissions.groupID;
++		io->access = access;
++		LOG("Carbon: PBHGetDirAccessSync permissions %#x\n", access);
++	}
++	io->result = (OSErr)status;
++	return io->result;
++}
++
+ static void unpack_catalog_info(FSCatalogInfo *host, const unsigned char *guest, FSCatalogInfoBitmap fields)
+ {
+ 	const size_t permissions = offsetof(FSCatalogInfo, permissions);
+@@ -1495,6 +1941,17 @@ static OSStatus w_GetIconRef(int16_t volume, OSType creator, OSType type, IconRe
+ 	return GetIconRef(volume, creator, type, out_icon);
+ }
+ 
++static int w_GetIconRefFromFile(const unsigned char *spec, IconRef *out_icon, SInt16 *label)
++{
++	if (!out_icon) return paramErr;
++	*out_icon = NULL;
++	FSRef ref;
++	OSStatus status = w_FSpMakeFSRef(spec, &ref);
++	if (!status) status = GetIconRefFromFileInfo(&ref, 0, NULL, 0, NULL, 0, out_icon, label);
++	LOG("Carbon: GetIconRefFromFile = %d\n", (int)status);
++	return (OSErr)status;
++}
++
+ static void t_GetIconRefFromFileInfo(uint32_t *args, struct hres *r)
+ {
+ 	if (!A(6)) { RET(paramErr); return; }
+@@ -1519,7 +1976,25 @@ static void t_FSCreateFileUnicode(uint32_t *args, struct hres *r)
+ 	FSRef *created = A(5) ? G2H(A(5)) : A(6) ? &temporary : NULL;
+ 	OSStatus status = FSCreateFileUnicode(G2H(A(0)), A(1), G2H(A(2)), A(3),
+ 		A(4) ? &info : NULL, created, NULL);
+-	if (status == noErr && A(6)) status = encode_process_spec(created, A(6));
++	if (status == noErr && A(6)) status = encode_process_spec(created, G2H(A(6)));
++	RET(status);
++}
++
++static void t_FSCreateDirectoryUnicode(uint32_t *args, struct hres *r)
++{
++	FSCatalogInfo info;
++	if (A(4)) unpack_catalog_info(&info, G2H(A(4)), A(3));
++	FSRef created;
++	UInt32 directory_id;
++	OSErr status = FSCreateDirectoryUnicode(G2H(A(0)), A(1), G2H(A(2)), A(3),
++		A(4) ? &info : NULL, (A(5) || A(6)) ? &created : NULL,
++		NULL, A(7) ? &directory_id : NULL);
++	if (status == noErr && A(6)) status = encode_process_spec(&created, G2H(A(6)));
++	if (status == noErr) {
++		if (A(5)) memcpy(G2H(A(5)), &created, sizeof created);
++		if (A(7)) memcpy(G2H(A(7)), &directory_id, sizeof directory_id);
++	}
++	LOG("Carbon: FSCreateDirectoryUnicode length %u, fields %#x -> %d\n", A(1), A(3), (int)status);
+ 	RET(status);
+ }
+ 
+@@ -1548,6 +2023,23 @@ static void t_FSOpenFork(uint32_t *args, struct hres *r)
+ 	RET(status);
+ }
+ 
++static int w_FSIterateForks(const FSRef *ref, CatPositionRec *iterator, HFSUniStr255 *name,
++	SInt64 *size, UInt64 *allocated)
++{
++	return FSIterateForks(ref, iterator, name, size, allocated);
++}
++
++static int w_FSCreateFork(const FSRef *ref, UniCharCount length, const UniChar *name)
++{
++	return FSCreateFork(ref, length, name);
++}
++
++static int w_FSAllocateFork(int16_t fork, FSAllocationFlags flags, UInt16 position,
++	SInt64 offset, UInt64 size, UInt64 *allocated)
++{
++	return FSAllocateFork(fork, flags, position, offset, size, allocated);
++}
++
+ // The i386 permission record ends with a four-byte FSFileSecurityRef.
+ enum { guest_catalog_size = offsetof(FSCatalogInfo, permissions) + 16 +
+ 	sizeof(FSCatalogInfo) - offsetof(FSCatalogInfo, finderInfo) };
+@@ -1568,7 +2060,7 @@ static void t_FSGetCatalogInfo(uint32_t *args, struct hres *r)
+ 	const FSRef *ref = G2H(A(0));
+ 	OSStatus status = FSGetCatalogInfo(ref, A(1), A(2) ? &info : NULL,
+ 		G2H(A(3)), NULL, G2H(A(5)));
+-	if (status == noErr && A(4)) status = encode_process_spec(ref, A(4));
++	if (status == noErr && A(4)) status = encode_process_spec(ref, G2H(A(4)));
+ 	if (status == noErr && A(2)) pack_catalog_info(G2H(A(2)), &info, A(1));
+ 	RET(status);
+ }
+@@ -1597,7 +2089,7 @@ static void t_FSGetCatalogInfoBulk(uint32_t *args, struct hres *r)
+ 			&catalog[i], A(4));
+ 		if (A(7)) {
+ 			// FSSpec is packed as a volume, parent ID and Str63.
+-			OSStatus spec_status = encode_process_spec(&refs[i], A(7) + 70 * (g32)i);
++			OSStatus spec_status = encode_process_spec(&refs[i], G2H(A(7) + 70 * (g32)i));
+ 			if (spec_status && status == noErr) status = spec_status;
+ 		}
+ 	}
+@@ -1647,7 +2139,7 @@ static void t_GetProcessInformation(uint32_t *args, struct hres *r)
+ 			}
+ 		}
+ 	}
+-	if (guest->app_spec && (status = encode_process_spec(&app, guest->app_spec))) {
++	if (guest->app_spec && (status = encode_process_spec(&app, G2H(guest->app_spec)))) {
+ 		RET(status);
+ 		return;
+ 	}
+@@ -1674,6 +2166,20 @@ static int w_SameProcess(const ProcessSerialNumber *a, const ProcessSerialNumber
+ static CFDictionaryRef w_ProcessInformationCopyDictionary(const ProcessSerialNumber *p, uint32_t m) { return ProcessInformationCopyDictionary(p, m); }
+ static int w_SetEventParameter(EventRef e, uint32_t name, uint32_t type, uint32_t size, const void *data)
+ {
++	if (type == typeHICommand) {
++		if (size != sizeof(struct hi_command32) || !data) return paramErr;
++		const struct hi_command32 *guest = data;
++		HICommandExtended host = {.attributes = guest->attributes, .commandID = guest->command_id};
++		switch (guest->attributes & (kHICommandFromMenu | kHICommandFromControl | kHICommandFromWindow)) {
++		case kHICommandFromMenu:
++			host.source.menu.menuRef = hobj_unwrap(guest->source);
++			host.source.menu.menuItemIndex = guest->menu_index;
++			break;
++		case kHICommandFromControl: host.source.control = hobj_unwrap(guest->source); break;
++		case kHICommandFromWindow: host.source.window = hobj_unwrap(guest->source); break;
++		}
++		return SetEventParameter(e, name, type, sizeof host, &host);
++	}
+ 	if (event_parameter_is_object(type) || type == typeVoidPtr) {
+ 		if (size != sizeof(g32) || !data) return paramErr;
+ 		g32 address;
+@@ -1694,6 +2200,13 @@ static struct hfn legacy_fns[] = {
+ 	G("_DeleteMenu", DeleteMenu, "v:i"), G("_DrawMenuBar", DrawMenuBar, "v:"),
+ 	R("_EnterMovies", t_EnterMovies), R("_ExitMovies", t_nothing),
+ 	R("_GetIndResource", t_GetIndResource), R("_GetResource", t_GetResource),
++	R("_GetNamedResource", t_GetNamedResource),
++	G("_GetIndString", w_GetIndString, "v:pii"),
++	G("_CopyPascalStringToC", w_CopyPascalStringToC, "v:pp"),
++	G("_CopyCStringToPascal", w_CopyCStringToPascal, "v:pp"),
++	G("_InitCursor", InitCursor, "v:"),
++	G("_OffsetRect", OffsetRect, "v:pii"),
++	G("_InsetRect", InsetRect, "v:pii"),
+ 	R("_ReleaseResource", t_ReleaseResource),
+ 	G("_CountResources", w_CountResources, "i:u"),
+ 	G("_FSOpenResourceFile", w_FSOpenResourceFile, "i:pupip"),
+@@ -1701,6 +2214,8 @@ static struct hfn legacy_fns[] = {
+ 	R("_tcgetattr", t_tcgetattr), R("_tcsetattr", t_tcsetattr),
+ 	R("_fstatvfs", t_fstatvfs), R("_statvfs", t_statvfs),
+ 	R("_NewEventHandlerUPP", t_upp_identity), R("_DisposeEventHandlerUPP", t_nothing),
++	// The Mach-O Open Transport ABI uses the guest function pointer as the UPP.
++	R("_NewOTNotifyUPP", t_upp_identity), R("_DisposeOTNotifyUPP", t_nothing),
+ 	R("_InstallEventHandler", t_InstallEventHandler),
+ 	G("_InstallStandardEventHandler", w_InstallStandardEventHandler, "i:o"),
+ 	G("_GetEventDispatcherTarget", GetEventDispatcherTarget, "o:"),
+@@ -1713,6 +2228,23 @@ static struct hfn legacy_fns[] = {
+ 	G("_RemoveEventHandler", w_RemoveEventHandler, "i:o"), G("_CallNextEventHandler", w_CallNextEventHandler, "i:oo"),
+ 	G("_AddEventTypesToHandler", AddEventTypesToHandler, "i:oup"),
+ 	G("_RemoveEventTypesFromHandler", RemoveEventTypesFromHandler, "i:oup"),
++	R("_NewEventLoopTimerUPP", t_upp_identity), R("_DisposeEventLoopTimerUPP", t_nothing),
++	// These Mach-O UPPs hold guest addresses; host callback registration needs its own bridge.
++	R("_NewWindowDefUPP", t_upp_identity), R("_DisposeWindowDefUPP", t_nothing),
++	R("_NewScrapPromiseKeeperUPP", t_upp_identity), R("_DisposeScrapPromiseKeeperUPP", t_nothing),
++	R("_NewControlKeyFilterUPP", t_upp_identity), R("_DisposeControlKeyFilterUPP", t_nothing),
++	R("_NewControlEditTextValidationUPP", t_upp_identity), R("_DisposeControlEditTextValidationUPP", t_nothing),
++	R("_NewNavEventUPP", t_upp_identity), R("_DisposeNavEventUPP", t_nothing),
++	R("_NewNavObjectFilterUPP", t_upp_identity), R("_DisposeNavObjectFilterUPP", t_nothing),
++	R("_NewPMSheetDoneUPP", t_upp_identity), R("_DisposePMSheetDoneUPP", t_nothing),
++	R("_NewAEEventHandlerUPP", t_upp_identity), R("_DisposeAEEventHandlerUPP", t_nothing),
++	R("_NewControlActionUPP", t_upp_identity), R("_DisposeControlActionUPP", t_nothing),
++	R("_NewControlUserPaneDrawUPP", t_upp_identity), R("_DisposeControlUserPaneDrawUPP", t_nothing),
++	R("_NewControlUserPaneHitTestUPP", t_upp_identity), R("_DisposeControlUserPaneHitTestUPP", t_nothing),
++	R("_NewControlUserPaneTrackingUPP", t_upp_identity), R("_DisposeControlUserPaneTrackingUPP", t_nothing),
++	R("_NewControlUserPaneKeyDownUPP", t_upp_identity), R("_DisposeControlUserPaneKeyDownUPP", t_nothing),
++	R("_NewDragTrackingHandlerUPP", t_upp_identity), R("_DisposeDragTrackingHandlerUPP", t_nothing),
++	R("_NewDragReceiveHandlerUPP", t_upp_identity), R("_DisposeDragReceiveHandlerUPP", t_nothing),
+ 	G("_InstallEventLoopTimer", w_InstallEventLoopTimer, "i:odduuO"),
+ 	G("_GetCurrentEventLoop", GetCurrentEventLoop, "o:"),
+ 	G("_RunCurrentEventLoop", RunCurrentEventLoop, "i:d"),
+@@ -1754,12 +2286,26 @@ static struct hfn legacy_fns[] = {
+ 	R("_GetStandardAlertDefaultParams", t_GetStandardAlertDefaultParams),
+ 	R("_CreateStandardAlert", t_CreateStandardAlert),
+ 	G("_RunStandardAlert", w_RunStandardAlert, "i:oup"),
++	G("_StandardAlert", w_StandardAlert, "i:ipppp"),
+ 	G("_MPProcessors", w_MPProcessors, "u:"),
++	G("__MPIsFullyInitialized", _MPIsFullyInitialized, "b:"),
++	G("_MPAllocateAligned", w_MPAllocateAligned, "u:uBu"),
++	G("_MPFree", gfree, "v:u"),
+ 	G("_CFPropertyListCreateWithStream", CFPropertyListCreateWithStream, "o:ooiuWO"),
+ 	R("_PBMakeFSRefSync", t_PBMakeFSRefSync),
++	G("_PBHGetVolParmsSync", w_PBHGetVolParmsSync, "i:p"),
++	G("_PBHGetDirAccessSync", w_PBHGetDirAccessSync, "i:p"),
++	G("_FSIterateForks", w_FSIterateForks, "i:ppppp"),
++	G("_FSCreateFork", w_FSCreateFork, "i:pup"),
++	G("_FSAllocateFork", w_FSAllocateFork, "i:iuullp"),
++	G("_FSpMakeFSRef", w_FSpMakeFSRef, "i:pp"),
++	G("_FSMakeFSSpec", w_FSMakeFSSpec, "i:iupp"),
++	G("_FSpOpenResFile", w_FSpOpenResFile, "i:pi"),
+ 	R("_FSCreateFileUnicode", t_FSCreateFileUnicode),
++	R("_FSCreateDirectoryUnicode", t_FSCreateDirectoryUnicode),
+ 	R("_FSGetCatalogInfo", t_FSGetCatalogInfo), R("_FSGetCatalogInfoBulk", t_FSGetCatalogInfoBulk), R("_FSSetCatalogInfo", t_FSSetCatalogInfo),
+ 	G("_GetIconRef", w_GetIconRef, "i:iuuO"),
++	G("_GetIconRefFromFile", w_GetIconRefFromFile, "i:pOp"),
+ 	R("_GetIconRefFromFileInfo", t_GetIconRefFromFileInfo),
+ 	G("_AcquireIconRef", AcquireIconRef, "i:o"),
+ 	G("_X2Fix", X2Fix, "i:d"),
+diff --git a/src/libc3.c b/src/libc3.c
+index 109c2f8..2ecaaa7 100644
+--- a/src/libc3.c
++++ b/src/libc3.c
+@@ -758,8 +758,8 @@ static struct hfn libc3[] = {
+ 	R("_InstallTimeTask", t_InstallTimeTask), R("_InstallXTimeTask", t_InstallTimeTask),
+ 	R("_InsTime", t_InstallTimeTask), R("_InsXTime", t_InstallTimeTask),
+ 	R("_PrimeTime", t_PrimeTime), R("_RemoveTimeTask", t_RemoveTimeTask), R("_RmvTime", t_RemoveTimeTask),
+-	R("_GetPort", t_noop0), R("_SetPort", t_noop0), R("_GetWindowPortBounds", t_noop0),
+-	R("_LocalToGlobal", t_noop0), R("_GetDeviceList", t_noop0), R("_GetMainDevice", t_noop0), R("_GetNextDevice", t_noop0),
++	R("_GetWindowPortBounds", t_noop0),
++	R("_LocalToGlobal", t_noop0),
+ 	R("_clearerr", t_clearerr), R("_tmpfile", t_tmpfile), R("_tmpnam", t_tmpnam), R("_freopen", t_freopen),
+ 	G("_clock", w_clock, "u:"), G("_difftime", w_difftime, "d:ii"), G("_finite", w_finite, "i:d"),
+ 	G("___isfinited", w_finite, "i:d"),
+diff --git a/src/macho.c b/src/macho.c
+index 8f849b2..f9312f9 100644
+--- a/src/macho.c
++++ b/src/macho.c
+@@ -4,7 +4,7 @@
+ // Two fixup styles: classic (local/external relocations + indirect symbol
+ // table, as in Valve's 2011-era dylibs) and LC_DYLD_INFO opcodes (what a
+ // modern ld emits, used by our own guest runtime libraries).
+-#include "mac32.h"
++#include "thunks.h"
+ #include <mach-o/loader.h>
+ #include <mach-o/nlist.h>
+ #include <mach-o/reloc.h>
+@@ -225,8 +225,22 @@ const char *macho_addr_name(g32 a, g32 *off)
+ // ---- resolving imports ----------------------------------------------------
+ int unresolved_count;
+ 
++extern int toca_quicktime_diagnostic(void);
++
++static void t_toca_sparkle_will_check(uint32_t *args, struct hres *r)
++{
++	(void)args;
++	LOG("Honda Civic Demo diagnostic: Sparkle will not check for updates\n");
++	RET(0);
++}
++
+ static g32 resolve(struct image *img, int ord, const char *name, int weak)
+ {
++	if (img->mh->filetype == MH_EXECUTE && !strcmp(name, "_SUSparkleWillCheckForUpdates") &&
++	    toca_quicktime_diagnostic()) {
++		static struct hfn no_check = R("_SUSparkleWillCheckForUpdates", t_toca_sparkle_will_check);
++		return hfn_stub(&no_check);
++	}
+ 	// host overrides ("!name") win over every guest library: used to switch
+ 	// off subsystems we cannot run yet, through their own API
+ 	char ov[512];
+@@ -324,6 +338,13 @@ static void fix_classic(struct image *img)
+ 			die("%s: odd external reloc", img->path);
+ 		g32 a = resolve_nlist(img, rel[i].r_symbolnum);
+ 		g32 at = relocbase + (g32)rel[i].r_address;
++		const struct nlist *symbol = &img->syms[rel[i].r_symbolnum];
++		if ((img->mh->flags & MH_PREBOUND) && (symbol->n_type & N_TYPE) == N_PBUD) {
++			// The on-disk value already includes the old symbol address.
++			// A prebound PC-relative value was also based on the old site.
++			*P(at) -= symbol->n_value;
++			if (rel[i].r_pcrel) *P(at) += at - (g32)img->slide + 4;
++		}
+ 		if (rel[i].r_pcrel) *P(at) += a - (at + 4);
+ 		else *P(at) += a;
+ 	}
+diff --git a/src/pthread.c b/src/pthread.c
+index cb7ee76..cfb68ab 100644
+--- a/src/pthread.c
++++ b/src/pthread.c
+@@ -4,6 +4,7 @@
+ // a real host object at offset 8, made on first use, so statically
+ // initialized objects (PTHREAD_MUTEX_INITIALIZER) work too.
+ #include "thunks.h"
++#include <CoreServices/CoreServices.h>
+ #include <string.h>
+ #include <pthread.h>
+ #include <sched.h>
+@@ -442,11 +443,26 @@ static void t_detach(uint32_t *args, struct hres *r)
+ 			status, A(0), self_rec, host == pthread_self());
+ 	RET(status);
+ }
++static g32 guest_thread_self(void)
++{
++	if (!self_rec) self_rec = thread_record(pthread_self());
++	return self_rec;
++}
++
+ static void t_self(uint32_t *args, struct hres *r)
+ {
+ 	(void)args;
+-	if (!self_rec) self_rec = thread_record(pthread_self());
+-	RET(self_rec);
++	RET(guest_thread_self());
++}
++
++static int w_GetCurrentThread(g32 *out)
++{
++	if (!out) return paramErr;
++	// Native Thread Manager IDs are pointer-sized. Reuse mac32's stable
++	// per-thread guest handle rather than truncating the native ID.
++	const g32 id = guest_thread_self();
++	memcpy(out, &id, sizeof id);
++	return noErr;
+ }
+ static void t_get_stackaddr_np(uint32_t *args, struct hres *r)
+ {
+@@ -592,6 +608,7 @@ static struct hfn pth[] = {
+ 	G("_thread_get_state", cpu_guest_thread_state, "i:uipp"),
+ 	R("_thread_resume", t_thread_resume), R("_thread_policy_set", t_thread_policy_set), R("_pthread_join", t_join), R("_pthread_detach", t_detach),
+ 	R("_pthread_self", t_self), R("_pthread_equal", t_equal), R("_pthread_kill", t_kill),
++	G("_GetCurrentThread", w_GetCurrentThread, "i:p"),
+ 	R("_pthread_get_stackaddr_np", t_get_stackaddr_np), R("_pthread_get_stacksize_np", t_get_stacksize_np),
+ 	G("_semaphore_create", semaphore_create, "i:upii"),
+ 	G("_semaphore_destroy", semaphore_destroy, "i:uu"),
+diff --git a/src/quickdraw.m b/src/quickdraw.m
+index 13da7f2..6aeb5f3 100644
+--- a/src/quickdraw.m
++++ b/src/quickdraw.m
+@@ -12,6 +12,7 @@
+ // pointer to a guest block: enough for the dirty-rectangle bookkeeping
+ // around the flush.
+ #import <AppKit/AppKit.h>
++#import <Carbon/Carbon.h>
+ #import <QuartzCore/QuartzCore.h>
+ #include "thunks.h"
+ #include <pthread.h>
+@@ -29,6 +30,7 @@ enum { P_MAGIC = 0, P_MASTER = 4, P_PIXMAP = 8, P_SIZE = 64 };
+ struct port { g32 g; NSView *view; g32 buf; int w, h, rb; struct port *next; };
+ static struct port *ports;
+ static pthread_mutex_t plk = PTHREAD_MUTEX_INITIALIZER;
++static _Thread_local g32 current_port;
+ 
+ static struct port *port_of(g32 g)
+ {
+@@ -39,6 +41,25 @@ static struct port *port_of(g32 g)
+ 	return p;
+ }
+ 
++static void t_IsValidPort(uint32_t *args, struct hres *r)
++{
++	RET(port_of(A(0)) != NULL);
++}
++
++static void t_GetPort(uint32_t *args, struct hres *r)
++{
++	(void)r;
++	if (!A(0)) return;
++	if (!port_of(current_port)) current_port = 0;
++	memcpy(G2H(A(0)), &current_port, sizeof current_port);
++}
++
++static void t_SetPort(uint32_t *args, struct hres *r)
++{
++	(void)r;
++	if (!A(0) || port_of(A(0))) current_port = A(0);
++}
++
+ static void put_rect(g32 r, int top, int left, int bottom, int right)
+ {
+ 	U16AT(r) = (uint16_t)top;
+@@ -190,6 +211,147 @@ static void t_QDFlushPortBuffer(uint32_t *args, struct hres *r)
+ }
+ static void t_true(uint32_t *args, struct hres *r) { (void)args; RET(1); }
+ 
++// ---- screen devices -----------------------------------------------------------------------
++// Two-byte aligned i386 GDevice and PixMap records behind 32-bit master pointers.
++enum { GD_TYPE = 4, GD_FLAGS = 20, GD_PIXMAP = 22, GD_NEXT = 30, GD_RECT = 34, GD_SIZE = 62 };
++enum { GD_COLOR = 1 << 0, GD_MAIN = 1 << 11, GD_SCREEN = 1 << 13, GD_ACTIVE = 1 << 15 };
++enum { QD_MAX_DISPLAYS = 32 };
++struct screen_device {
++	CGDirectDisplayID id;
++	g32 handle;
++	struct screen_device *next;
++};
++static struct screen_device *screen_devices;
++static pthread_mutex_t screen_devices_lock = PTHREAD_MUTEX_INITIALIZER;
++
++static int qd_coordinate(CGFloat value)
++{
++	return (int)fmax(INT16_MIN, fmin(value, INT16_MAX));
++}
++
++static g32 qd_update_screen_device(CGDirectDisplayID id)
++{
++	struct screen_device *device = screen_devices;
++	while (device && device->id != id) device = device->next;
++	if (!device) {
++		device = malloc(sizeof *device);
++		if (!device) die("QuickDraw: cannot allocate screen device");
++		g32 handle = gcalloc(1, 4 + GD_SIZE);
++		g32 map = gcalloc(1, 4 + 50);
++		U32AT(handle) = handle + 4;
++		U32AT(map) = map + 4;
++		U32AT(handle + 4 + GD_PIXMAP) = map;
++		*device = (struct screen_device){id, handle, screen_devices};
++		screen_devices = device;
++	}
++	g32 record = U32AT(device->handle);
++	g32 pm = pixmap(U32AT(record + GD_PIXMAP));
++	CGRect bounds = CGDisplayBounds(id);
++	U16AT(record + GD_TYPE) = 2; // directType
++	U16AT(record + GD_FLAGS) = GD_COLOR | GD_SCREEN |
++		(CGDisplayIsMain(id) ? GD_MAIN : 0) | (CGDisplayIsActive(id) ? GD_ACTIVE : 0);
++	put_rect(record + GD_RECT, qd_coordinate(CGRectGetMinY(bounds)), qd_coordinate(CGRectGetMinX(bounds)),
++		qd_coordinate(CGRectGetMaxY(bounds)), qd_coordinate(CGRectGetMaxX(bounds)));
++	memcpy(G2H(pm + 6), G2H(record + GD_RECT), 8);
++	U32AT(pm + 22) = U32AT(pm + 26) = 72 << 16;
++	U16AT(pm + 30) = 16; // RGBDirect
++	U16AT(pm + 32) = 32;
++	U16AT(pm + 34) = 3;
++	U16AT(pm + 36) = 8;
++	U32AT(pm + 38) = 'BGRA';
++	return device->handle;
++}
++
++static g32 qd_find_screen_device(g32 previous, CGDirectDisplayID requested, bool active_only)
++{
++	CGDirectDisplayID ids[QD_MAX_DISPLAYS];
++	uint32_t count = 0;
++	if (CGGetOnlineDisplayList(QD_MAX_DISPLAYS, ids, &count) != kCGErrorSuccess) return 0;
++	pthread_mutex_lock(&screen_devices_lock);
++	g32 result = 0, last = 0;
++	bool after_previous = !previous;
++	for (uint32_t i = 0; i < count; i++) {
++		g32 handle = qd_update_screen_device(ids[i]);
++		g32 record = U32AT(handle);
++		if (last) U32AT(last + GD_NEXT) = handle;
++		last = record;
++		if (!result && after_previous && (!requested || requested == ids[i]) &&
++		    (!active_only || (U16AT(record + GD_FLAGS) & GD_ACTIVE)))
++			result = handle;
++		if (handle == previous) after_previous = true;
++	}
++	if (last) U32AT(last + GD_NEXT) = 0;
++	pthread_mutex_unlock(&screen_devices_lock);
++	return result;
++}
++
++uint32_t qd_display_id(g32 handle)
++{
++	pthread_mutex_lock(&screen_devices_lock);
++	struct screen_device *device = screen_devices;
++	while (device && device->handle != handle) device = device->next;
++	CGDirectDisplayID id = device ? device->id : kCGNullDirectDisplay;
++	pthread_mutex_unlock(&screen_devices_lock);
++	return id && CGDisplayIsOnline(id) ? id : kCGNullDirectDisplay;
++}
++
++static void t_DMGetFirstScreenDevice(uint32_t *args, struct hres *r)
++{
++	g32 device = qd_find_screen_device(0, 0, (uint8_t)A(0) != 0);
++	LOG("QuickDraw: DMGetFirstScreenDevice(activeOnly=%u) -> %#x\n", (uint8_t)A(0), device);
++	RET(device);
++}
++
++static void t_DMGetNextScreenDevice(uint32_t *args, struct hres *r)
++{
++	RET(A(0) ? qd_find_screen_device(A(0), 0, (uint8_t)A(1) != 0) : 0);
++}
++
++static void t_DMGetDisplayIDByGDevice(uint32_t *args, struct hres *r)
++{
++	if (!A(1)) { RET(paramErr); return; }
++	CGDirectDisplayID id = qd_display_id(A(0));
++	if (!id && (uint8_t)A(2)) id = CGMainDisplayID();
++	if (id) memcpy(G2H(A(1)), &id, sizeof id);
++	RET(id ? noErr : kDMDisplayNotFoundErr);
++}
++
++static void t_DMGetGDeviceByDisplayID(uint32_t *args, struct hres *r)
++{
++	if (!A(1)) { RET(paramErr); return; }
++	g32 handle = A(0) ? qd_find_screen_device(0, A(0), false) : 0;
++	if (!handle && (uint8_t)A(2) && CGMainDisplayID())
++		handle = qd_find_screen_device(0, CGMainDisplayID(), false);
++	if (handle) memcpy(G2H(A(1)), &handle, sizeof handle);
++	RET(handle ? noErr : kDMDisplayNotFoundErr);
++}
++
++static void t_GetMainDevice(uint32_t *args, struct hres *r)
++{
++	CGDirectDisplayID id = CGMainDisplayID();
++	RET(id ? qd_find_screen_device(0, id, false) : 0);
++}
++
++static void t_GetDeviceList(uint32_t *args, struct hres *r)
++{
++	RET(qd_find_screen_device(0, 0, false));
++}
++
++static void t_GetNextDevice(uint32_t *args, struct hres *r)
++{
++	RET(A(0) ? qd_find_screen_device(A(0), 0, false) : 0);
++}
++
++static void t_TestDeviceAttribute(uint32_t *args, struct hres *r)
++{
++	unsigned bit = (uint16_t)A(1);
++	if (bit >= 16 || !qd_display_id(A(0))) { RET(0); return; }
++	pthread_mutex_lock(&screen_devices_lock);
++	unsigned flags = U16AT(U32AT(A(0)) + GD_FLAGS);
++	pthread_mutex_unlock(&screen_devices_lock);
++	RET((flags >> bit) & 1);
++}
++
+ // ---- regions: bounding box only -----------------------------------------------------------
+ // RgnHandle -> master pointer -> {short rgnSize; Rect rgnBBox}
+ static g32 rgn_new(void)
+@@ -277,7 +439,16 @@ static void t_DisposeHandle(uint32_t *args, struct hres *r)
+ 	(void)r;
+ 	if (A(0)) { gfree(U32AT(A(0))); gfree(A(0)); }
+ }
+-static void t_GetHandleSize(uint32_t *args, struct hres *r) { RET(A(0) && U32AT(A(0)) ? low_block_len(U32AT(A(0))) : 0); }
++static void t_GetHandleSize(uint32_t *args, struct hres *r)
++{
++	extern int guest_resource_size(g32 handle, uint32_t *size);
++	uint32_t size;
++	if (A(0) && guest_resource_size(A(0), &size)) {
++		RET(size);
++		return;
++	}
++	RET(A(0) && U32AT(A(0)) ? low_block_len(U32AT(A(0))) : 0);
++}
+ 
+ // ---- Foundation's page allocator: zeroed, page-aligned guest memory --------------------------
+ static void t_NSAllocateMemoryPages(uint32_t *args, struct hres *r)
+@@ -303,6 +474,11 @@ static void t_vm_allocate(uint32_t *args, struct hres *r)
+ static void t_vm_deallocate(uint32_t *args, struct hres *r) { if (A(1)) low_free(A(1)); RET(0); }
+ 
+ static struct hfn qd[] = {
++	R("_IsValidPort", t_IsValidPort), R("_GetPort", t_GetPort), R("_SetPort", t_SetPort),
++	R("_DMGetFirstScreenDevice", t_DMGetFirstScreenDevice), R("_DMGetNextScreenDevice", t_DMGetNextScreenDevice),
++	R("_DMGetDisplayIDByGDevice", t_DMGetDisplayIDByGDevice), R("_DMGetGDeviceByDisplayID", t_DMGetGDeviceByDisplayID),
++	R("_GetMainDevice", t_GetMainDevice), R("_GetDeviceList", t_GetDeviceList),
++	R("_GetNextDevice", t_GetNextDevice), R("_TestDeviceAttribute", t_TestDeviceAttribute),
+ 	R("_LockPortBits", t_LockPortBits), R("_UnlockPortBits", t_UnlockPortBits),
+ 	R("_GetPortPixMap", t_GetPortPixMap), R("_GetPixBaseAddr", t_GetPixBaseAddr),
+ 	R("_GetPixRowBytes", t_GetPixRowBytes), R("_GetPixDepth", t_GetPixDepth),

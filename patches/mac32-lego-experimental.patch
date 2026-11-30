@@ -1,0 +1,272 @@
+diff --git a/src/cf_streams.c b/src/cf_streams.c
+index 0dd84e8..a73c4b1 100644
+--- a/src/cf_streams.c
++++ b/src/cf_streams.c
+@@ -159,6 +159,7 @@ static void t_CFRunLoopTimerGetContext(uint32_t *args, struct hres *r)
+ }
+ 
+ static struct hfn stream_entries[] = {
++	G("_CFNetworkCopySystemProxySettings", CFNetworkCopySystemProxySettings, "o:"),
+ 	R("_CFRunLoopTimerCreate", t_CFRunLoopTimerCreate),
+ 	R("_CFRunLoopTimerGetContext", t_CFRunLoopTimerGetContext),
+ 	G("_CFRunLoopAddTimer", CFRunLoopAddTimer, "v:ooo"),
+diff --git a/src/cpu.c b/src/cpu.c
+index 4cf3d85..912d9c5 100644
+--- a/src/cpu.c
++++ b/src/cpu.c
+@@ -2,6 +2,7 @@
+ // guest stacks per thread, and calls in both directions.
+ #include "mac32.h"
+ #include <string.h>
++#include <stdlib.h>
+ #include <stdarg.h>
+ #include <stdatomic.h>
+ #include <pthread.h>
+@@ -319,7 +320,10 @@ static inline __attribute__((always_inline)) g32 arg_area(int nargs)
+ 	if (frame) {
+ 		top = *(const g32 *)(uintptr_t)frame - 1024;
+ 	} else {
+-		if (!guest_stack_top) cpu_thread_init(8 << 20);
++		if (!guest_stack_top) {
++			const char *large = getenv("MAC32_LEGO_STACK32");
++			cpu_thread_init((large && !strcmp(large, "1") ? 32 : 8) << 20);
++		}
+ 		top = guest_stack_top;
+ 	}
+ 	return (top - 4 * (uint32_t)nargs) & ~15u;
+diff --git a/src/legacy.m b/src/legacy.m
+index e0293dc..c83b4d0 100644
+--- a/src/legacy.m
++++ b/src/legacy.m
+@@ -2488,7 +2488,54 @@ static void w_DebugStr(const unsigned char *message)
+ 	if (message) fprintf(stderr, "[mac32] Carbon DebugStr: %.*s\n", message[0], message + 1);
+ }
+ 
++// OSUtils packs the header to two-byte alignment. Its links point into
++// game-owned storage and must remain 32-bit, including during queue edits.
++#pragma pack(push, 2)
++struct queue_header32 { int16_t flags; g32 head, tail; };
++struct queue_element32 { g32 next; };
++#pragma pack(pop)
++
++static pthread_mutex_t queue_lock = PTHREAD_MUTEX_INITIALIZER;
++
++static void w_Enqueue(g32 element, struct queue_header32 *queue)
++{
++	struct queue_element32 *entry = G2H(element);
++	pthread_mutex_lock(&queue_lock);
++	entry->next = 0;
++	if (queue->tail) {
++		struct queue_element32 *tail = G2H(queue->tail);
++		tail->next = element;
++	} else {
++		queue->head = element;
++	}
++	queue->tail = element;
++	pthread_mutex_unlock(&queue_lock);
++}
++
++static int w_Dequeue(g32 element, struct queue_header32 *queue)
++{
++	pthread_mutex_lock(&queue_lock);
++	struct queue_element32 *previous = NULL;
++	g32 previous_address = 0;
++	for (g32 address = queue->head; address;) {
++		struct queue_element32 *entry = G2H(address);
++		if (address == element) {
++			if (previous) previous->next = entry->next;
++			else queue->head = entry->next;
++			if (queue->tail == element) queue->tail = previous_address;
++			pthread_mutex_unlock(&queue_lock);
++			return noErr;
++		}
++		previous = entry;
++		previous_address = address;
++		address = entry->next;
++	}
++	pthread_mutex_unlock(&queue_lock);
++	return qErr;
++}
++
+ static struct hfn legacy_fns[] = {
++	G("_Enqueue", w_Enqueue, "v:up"), G("_Dequeue", w_Dequeue, "i:up"),
+ 	R("_GetNewMBar", t_GetNewMBar), R("_SetMenuBar", t_SetMenuBar),
+ 	G("_DeleteMenu", DeleteMenu, "v:i"), G("_DrawMenuBar", DrawMenuBar, "v:"),
+ 	R("_EnterMovies", t_EnterMovies), R("_ExitMovies", t_nothing),
+diff --git a/src/libc3.c b/src/libc3.c
+index 2ecaaa7..3dc223f 100644
+--- a/src/libc3.c
++++ b/src/libc3.c
+@@ -10,6 +10,7 @@
+ #include <dirent.h>
+ #include <pwd.h>
+ #include <netdb.h>
++#include <regex.h>
+ #include <errno.h>
+ #include <copyfile.h>
+ #include <curl/curl.h>
+@@ -568,6 +569,54 @@ static float w_strtof(const char *s, uint32_t endp)
+ static void init_daylight(g32 a) { tzset(); *(int32_t *)G2H(a) = daylight; }
+ static void init_timezone(g32 a) { tzset(); *(int32_t *)G2H(a) = (int32_t)timezone; }
+ 
++// Darwin regmatch_t holds two 64-bit offsets in both ABIs; regex_t has
++// a guest-width size_t and pointers. Keep the private host data opaque.
++struct regex32 {
++	int32_t magic;
++	uint32_t nsub;
++	g32 endp;
++	g32 guts;
++};
++static regex_t host_regex(const struct regex32 *guest)
++{
++	return (regex_t){.re_magic = guest->magic, .re_nsub = guest->nsub, .re_g = hobj_unwrap(guest->guts)};
++}
++static int w_regcomp(struct regex32 *guest, const char *pattern, int flags)
++{
++	regex_t host = {0};
++	if (flags & REG_PEND) host.re_endp = G2H(guest->endp);
++	int status = regcomp(&host, pattern, flags);
++	if (!status) {
++		guest->magic = host.re_magic;
++		guest->nsub = (uint32_t)host.re_nsub;
++		guest->guts = hobj_wrap(host.re_g);
++	}
++	return status;
++}
++static int w_regexec(const struct regex32 *guest, const char *input, uint32_t count, void *guest_matches, int flags)
++{
++	regex_t host = host_regex(guest);
++	if ((flags & REG_STARTEND) && !guest_matches) return REG_INVARG;
++	size_t slots = count ? count : (flags & REG_STARTEND) != 0;
++	size_t bytes = slots * sizeof(regmatch_t);
++	regmatch_t *matches = guest_matches && slots ? malloc(bytes) : NULL;
++	if (guest_matches && slots && !matches) return REG_ESPACE;
++	if (matches) memcpy(matches, guest_matches, bytes);
++	int status = regexec(&host, input, count, matches, flags);
++	if (matches) {
++		memcpy(guest_matches, matches, bytes);
++		free(matches);
++	}
++	return status;
++}
++static void w_regfree(struct regex32 *guest)
++{
++	regex_t host = host_regex(guest);
++	regfree(&host);
++	guest->magic = 0;
++	guest->guts = 0;
++}
++
+ // ---- old dyld API (NSSymbol / NSModule): answered from our loader ----------------
+ const char *macho_image_path(g32 a);
+ static char *with_underscore(const char *n) { static __thread char b[512]; snprintf(b, sizeof b, "%s", n); return b; }
+@@ -680,6 +729,9 @@ static void t_curl_multi_info_read(uint32_t *args, struct hres *r)
+ static void t_curl_fail(uint32_t *args, struct hres *r) { (void)args; RET(2); }	// CURLE_FAILED_INIT
+ 
+ static struct hfn libc3[] = {
++	G("_regcomp$UNIX2003", w_regcomp, "i:ppi"),
++	G("_regexec", w_regexec, "i:ppupi"),
++	G("_regfree", w_regfree, "v:p"),
+ 	G("_dispatch_semaphore_create", w_dispatch_semaphore_create, "o:i"),
+ 	G("_dispatch_semaphore_wait", dispatch_semaphore_wait, "i:ol"),
+ 	G("_dispatch_semaphore_signal", dispatch_semaphore_signal, "i:o"),
+diff --git a/src/media_bridge.c b/src/media_bridge.c
+index 2085a81..f5865ff 100644
+--- a/src/media_bridge.c
++++ b/src/media_bridge.c
+@@ -184,6 +184,7 @@ static struct hfn media[] = {
+ 	G("_CMBlockBufferCopyDataBytes", CMBlockBufferCopyDataBytes, "i:ouup"),
+ 	G("_CMBlockBufferGetDataLength", CMBlockBufferGetDataLength, "u:o"),
+ 	G("_CVPixelBufferGetTypeID", CVPixelBufferGetTypeID, "u:"),
++	G("_CVImageBufferGetColorSpace", CVImageBufferGetColorSpace, "o:o"),
+ 	G("_CVPixelBufferGetBytesPerRow", CVPixelBufferGetBytesPerRow, "u:o"),
+ 	G("_CVPixelBufferLockBaseAddress", guest_pixel_lock, "i:ol"),
+ 	G("_CVPixelBufferGetBaseAddress", guest_pixel_base, "u:o"),
+diff --git a/src/objc.m b/src/objc.m
+index 3a3194c..9cb3010 100644
+--- a/src/objc.m
++++ b/src/objc.m
+@@ -699,7 +699,17 @@ static void call_host(id target, Class super_cls, SEL hsel, const char *selname,
+ 	for (NSUInteger i = 2; i < n && i < 16; i++)
+ 		if (outp[i]) U32(outp[i]) = objc_wrap(outv[i]);
+ 	const char *rt = sig.methodReturnType;
+-	if (*skipq(rt) != 'v') {
++	if (!strcmp(selname, "operatingSystemVersion") &&
++	    !strcmp(skipq(rt), @encode(NSOperatingSystemVersion))) {
++		// NSOperatingSystemVersion contains three NSInteger fields.
++		if (!sret) die("objc: operatingSystemVersion return without a struct pointer");
++		NSOperatingSystemVersion version;
++		[inv getReturnValue:&version];
++		int32_t guest[] = { (int32_t)version.majorVersion, (int32_t)version.minorVersion,
++			(int32_t)version.patchVersion };
++		memcpy(G2H(sret), guest, sizeof guest);
++		r->rax = sret;
++	} else if (*skipq(rt) != 'v') {
+ 		uint8_t rv[64] = {0};
+ 		[inv getReturnValue:rv];
+ 		ret_h2g(rt, rv, r, sret);
+@@ -1844,6 +1854,13 @@ static void t_dispatch_async(uint32_t *args, struct hres *r)
+ 	g32 b = block_copy(A(1));
+ 	dispatch_async(host_queue(A(0)), ^{ gcall(U32(b + 12), 1, b); block_release(b); });
+ }
++static void t_dispatch_after(uint32_t *args, struct hres *r)
++{
++	(void)r;
++	dispatch_time_t deadline = A(0) | ((uint64_t)A(1) << 32);
++	g32 b = block_copy(A(3));
++	dispatch_after(deadline, host_queue(A(2)), ^{ gcall(U32(b + 12), 1, b); block_release(b); });
++}
+ static void t_dispatch_async_f(uint32_t *args, struct hres *r)
+ {
+ 	g32 context = A(1), function = A(2);
+@@ -1974,6 +1991,7 @@ static struct hfn objc_fns[] = {
+ 	R("__Block_copy", t_Block_copy), R("__Block_release", t_Block_release),
+ 	D("__dispatch_main_q", 128, init_main_q), R("_dispatch_get_main_queue", t_dispatch_get_main_queue),
+ 	R("_dispatch_async", t_dispatch_async), R("_dispatch_sync", t_dispatch_sync),
++	R("_dispatch_after", t_dispatch_after),
+ 	R("_dispatch_async_f", t_dispatch_async_f), R("_dispatch_sync_f", t_dispatch_sync_f),
+ 	R("_dispatch_apply", t_dispatch_apply), R("_dispatch_once", t_dispatch_once),
+ 	G("_dispatch_get_global_queue", dispatch_get_global_queue, "o:iu"),
+diff --git a/src/openal.c b/src/openal.c
+index d49bb0a..56bdc0d 100644
+--- a/src/openal.c
++++ b/src/openal.c
+@@ -17,6 +17,7 @@ static struct hfn al[] = {
+ 	G("_alcCaptureStart", alcCaptureStart, "v:o"), G("_alcCaptureStop", alcCaptureStop, "v:o"),
+ 	G("_alcCaptureSamples", alcCaptureSamples, "v:opi"),
+ 	G("_alGetError", alGetError, "i:"), G("_alGetString", alGetString, "S:i"),
++	G("_alIsExtensionPresent", alIsExtensionPresent, "b:p"),
+ 	G("_alDistanceModel", alDistanceModel, "v:i"), G("_alGetFloat", alGetFloat, "f:i"),
+ 	G("_alGenBuffers", alGenBuffers, "v:ip"), G("_alDeleteBuffers", alDeleteBuffers, "v:ip"),
+ 	G("_alGenSources", alGenSources, "v:ip"), G("_alDeleteSources", alDeleteSources, "v:ip"),
+diff --git a/src/pthread.c b/src/pthread.c
+index 5a903df..6ba742f 100644
+--- a/src/pthread.c
++++ b/src/pthread.c
+@@ -470,6 +470,18 @@ static int w_GetCurrentThread(g32 *out)
+ 	return noErr;
+ }
+ 
++static int w_GetThreadCurrentTaskRef(g32 *out)
++{
++	if (!out) return paramErr;
++	ThreadTaskRef host = NULL;
++	OSErr status = GetThreadCurrentTaskRef(&host);
++	if (!status) {
++		g32 guest = hobj_wrap(host);
++		memcpy(out, &guest, sizeof guest);
++	}
++	return status;
++}
++
+ // The application thread is the only Carbon Thread Manager thread currently
+ // represented by mac32. POSIX workers are not registered Carbon threads.
+ static pthread_mutex_t terminator_lock = PTHREAD_MUTEX_INITIALIZER;
+@@ -648,6 +660,7 @@ static struct hfn pth[] = {
+ 	R("_thread_resume", t_thread_resume), R("_thread_policy_set", t_thread_policy_set), R("_pthread_join", t_join), R("_pthread_detach", t_detach),
+ 	R("_pthread_self", t_self), R("_pthread_equal", t_equal), R("_pthread_kill", t_kill),
+ 	G("_GetCurrentThread", w_GetCurrentThread, "i:p"),
++	G("_GetThreadCurrentTaskRef", w_GetThreadCurrentTaskRef, "i:p"),
+ 	G("_SetThreadTerminator", w_SetThreadTerminator, "i:uuu"),
+ 	R("_pthread_get_stackaddr_np", t_get_stackaddr_np), R("_pthread_get_stacksize_np", t_get_stacksize_np),
+ 	G("_semaphore_create", semaphore_create, "i:upii"),

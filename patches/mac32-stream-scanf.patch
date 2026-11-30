@@ -1,0 +1,95 @@
+diff --git a/src/libc2.c b/src/libc2.c
+index 6df0b6c..e607ecd 100644
+--- a/src/libc2.c
++++ b/src/libc2.c
+@@ -32,15 +32,27 @@
+ #include <servers/bootstrap.h>
+ 
+ // ---- scanf: rewrite the format for 32-bit sizes, pass guest pointers ------
+-static char *scan_fmt(const char *f)
++static char *scan_fmt(const char *f, size_t *arg_count)
+ {
+ 	char *o = malloc(strlen(f) * 2 + 1), *p = o;
++	if (!o) return NULL;
++	size_t sequential = 0, numbered = 0, highest_position = 0;
+ 	while (*f) {
+ 		if (*f != '%') { *p++ = *f++; continue; }
+ 		*p++ = *f++;
+ 		if (*f == '%') { *p++ = *f++; continue; }
+-		if (*f == '*') *p++ = *f++;
++		bool suppressed = *f == '*';
++		if (suppressed) *p++ = *f++;
++		const char *digits = f;
+ 		while (*f >= '0' && *f <= '9') *p++ = *f++;
++		if (!suppressed && f != digits && *f == '$') {
++			size_t position = strtoul(digits, NULL, 10);
++			if (!position) goto invalid;
++			if (position > highest_position) highest_position = position;
++			numbered++;
++			*p++ = *f++;
++			while (*f >= '0' && *f <= '9') *p++ = *f++;
++		} else if (!suppressed && *f) sequential++;
+ 		// length: i386 long is 32 bits, so "l" on integers becomes nothing
+ 		int l = 0, h = 0;
+ 		while (*f == 'l' || *f == 'h' || *f == 'q' || *f == 'L' || *f == 'z' || *f == 't' || *f == 'j') {
+@@ -72,28 +84,44 @@ static char *scan_fmt(const char *f)
+ 		}
+ 		if (c) { *p++ = c; f++; }
+ 	}
++	if (highest_position > numbered || (numbered && sequential)) goto invalid;
+ 	*p = 0;
++	*arg_count = numbered ? highest_position : sequential;
+ 	return o;
+-}
+-#define P32(i) ((void *)(uintptr_t)ap[i])
+-static int do_sscanf(const char *s, const char *fmt, const uint32_t *ap)
+-{
+-	char *f = scan_fmt(fmt);
+-	int n = sscanf(s, f, P32(0), P32(1), P32(2), P32(3), P32(4), P32(5), P32(6), P32(7),
+-		       P32(8), P32(9), P32(10), P32(11), P32(12), P32(13), P32(14), P32(15),
+-		       P32(16), P32(17), P32(18), P32(19), P32(20), P32(21), P32(22), P32(23));
++invalid:
++	free(o);
++	errno = EINVAL;
++	return NULL;
++}
++
++extern uint64_t host_invoke(void *fn, const uint64_t ints[6], const double fps[8],
++	const uint64_t *stack, long stack_count, double *result);
++
++static int do_scan(void *fn, const void *input, const char *fmt, const uint32_t *ap)
++{
++	size_t count;
++	char *f = scan_fmt(fmt, &count);
++	if (!f) return EOF;
++	// Both scan functions take two fixed arguments followed by output pointers.
++	// Convert only the pointers the format actually consumes.
++	uint64_t regs[6] = {(uintptr_t)input, (uintptr_t)f};
++	size_t in_regs = count < 4 ? count : 4, on_stack = count - in_regs;
++	uint64_t local[20];
++	uint64_t *stack = on_stack <= sizeof local / sizeof *local ? local : malloc(on_stack * sizeof *stack);
++	if (!stack) { free(f); return EOF; }
++	for (size_t i = 0; i < in_regs; i++) regs[i + 2] = ap[i];
++	for (size_t i = 0; i < on_stack; i++) stack[i] = ap[in_regs + i];
++	int result = (int32_t)host_invoke(fn, regs, (double[8]){0}, stack, on_stack, NULL);
++	if (stack != local) free(stack);
+ 	free(f);
+-	return n;
++	return result;
+ }
+-int mac32_sscanf(const char *s, const char *fmt, const uint32_t *ap) { return do_sscanf(s, fmt, ap); }
+-static void t_sscanf(uint32_t *args, struct hres *r) { RET(do_sscanf(G2H(A(0)), G2H(A(1)), &args[2])); }
+-static void t_vsscanf(uint32_t *args, struct hres *r) { RET(do_sscanf(G2H(A(0)), G2H(A(1)), G2H(A(2)))); }
++int mac32_sscanf(const char *s, const char *fmt, const uint32_t *ap) { return do_scan(sscanf, s, fmt, ap); }
++static void t_sscanf(uint32_t *args, struct hres *r) { RET(mac32_sscanf(G2H(A(0)), G2H(A(1)), &args[2])); }
++static void t_vsscanf(uint32_t *args, struct hres *r) { RET(mac32_sscanf(G2H(A(0)), G2H(A(1)), G2H(A(2)))); }
+ static void t_fscanf(uint32_t *args, struct hres *r)
+ {
+-	// read a line and scan it: good enough for config files
+-	char line[4096];
+-	if (!fgets(line, sizeof line, gfile_host(A(0)))) { RET(EOF); return; }
+-	RET(do_sscanf(line, G2H(A(1)), &args[2]));
++	RET(do_scan(fscanf, gfile_host(A(0)), G2H(A(1)), &args[2]));
+ }
+ 
+ // ---- stat: old i386 layout (32-bit ino), 96 bytes --------------------------

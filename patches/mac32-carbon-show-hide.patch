@@ -1,0 +1,148 @@
+diff --git a/src/carbon_windows.m b/src/carbon_windows.m
+--- a/src/carbon_windows.m
++++ b/src/carbon_windows.m
+@@ -101,7 +101,17 @@
+ }
+ 
+ static char native_nib_window_key;
++// Carbon's front-to-back list includes hidden windows. AppKit's orderedWindows
++// drops them, so it cannot be used to walk a list while hiding or showing it.
++static NSMutableArray<NSWindow *> *carbon_window_order;
+ 
++static void move_carbon_window(NSWindow *window, NSUInteger index)
++{
++	if (![window isKindOfClass:[Mac32CarbonWindow class]]) return;
++	[carbon_window_order removeObjectIdenticalTo:window];
++	[carbon_window_order insertObject:window atIndex:MIN(index, carbon_window_order.count)];
++}
++
+ static WindowRef native_nib_window(void *handle)
+ {
+ 	return objc_getAssociatedObject((id)handle, &native_nib_window_key) ? handle : NULL;
+@@ -135,7 +145,8 @@
+ {
+ 	NSWindow *window = cocoa_window(handle);
+ 	if (!window) return nil;
+-	NSArray<NSWindow *> *windows = [NSApp orderedWindows];
++	NSArray<NSWindow *> *windows = [window isKindOfClass:[Mac32CarbonWindow class]]
++		? carbon_window_order : [NSApp orderedWindows];
+ 	NSUInteger index = [windows indexOfObjectIdenticalTo:window];
+ 	return index != NSNotFound && index + 1 < windows.count ? windows[index + 1] : nil;
+ }
+@@ -149,6 +160,7 @@
+ 		return;
+ 	}
+ 	NSWindow *window = cocoa_window(handle);
++	move_carbon_window(window, 0);
+ 	[window orderFront:nil];
+ 	LOG("Carbon: ShowWindow Cocoa visible = %u\n", (unsigned)window.visible);
+ }
+@@ -157,6 +169,36 @@
+ 	WindowRef native = native_nib_window(handle);
+ 	if (native) HideWindow(native);
+ 	else [cocoa_window(handle) orderOut:nil];
++}
++
++static Boolean w_IsWindowVisible(void *handle);
++
++static void w_ShowHide(void *handle, Boolean show)
++{
++	NSWindow *window = cocoa_window(handle);
++	if (!window) return;
++	void (^set_visibility)(void) = ^{
++		if (w_IsWindowVisible(handle) == !!show) return;
++		if (!show) {
++			w_HideWindow(handle);
++			return;
++		}
++		NSUInteger index = carbon_window_order ? [carbon_window_order indexOfObjectIdenticalTo:window] : NSNotFound;
++		if (index == NSNotFound) {
++			w_ShowWindow(handle);
++			return;
++		}
++		for (NSUInteger next = index + 1; next < carbon_window_order.count; next++) {
++			NSWindow *behind = carbon_window_order[next];
++			if (behind.visible && behind.level == window.level) {
++				[window orderWindow:NSWindowAbove relativeTo:behind.windowNumber];
++				return;
++			}
++		}
++		[window orderWindow:NSWindowBelow relativeTo:0];
++	};
++	if (NSThread.isMainThread) set_visibility();
++	else dispatch_sync(dispatch_get_main_queue(), set_visibility);
+ }
+ 
+ static OSStatus w_GetWindowClass(void *handle, uint32_t *result)
+@@ -947,6 +989,8 @@
+ 	window.carbonAttributes = mask;
+ 	window.carbonRetainCount = 1;
+ 	window.releasedWhenClosed = NO;
++	if (!carbon_window_order) carbon_window_order = [NSMutableArray new];
++	move_carbon_window(window, 0);
+ 	if (mask & kWindowNoShadowAttribute) window.hasShadow = NO;
+ 	const char *bridge = getenv("MAC32_GRID2_COMPAT_STARTUP");
+ 	if (bridge && !strcmp(bridge, "1")) install_carbon_key_monitor();
+@@ -1255,7 +1299,10 @@
+ 		BOOL wasUnconstrained = carbon.carbonUnconstrainedFrame;
+ 		carbon.carbonUnconstrainedFrame = YES;
+ 		[window setFrameOrigin:target.origin];
+-		if (front && window.visible) [window makeKeyAndOrderFront:nil];
++		if (front && window.visible) {
++			move_carbon_window(window, 0);
++			[window makeKeyAndOrderFront:nil];
++		}
+ 		carbon.carbonUnconstrainedFrame = wasUnconstrained;
+ 		if (carbon.windowDef) after = (Rect){top, left, top + height, left + width};
+ 		else if (raw_window_bounds(window, kWindowContentRgn, &after) != noErr) return;
+@@ -1456,7 +1503,12 @@
+ 	return status;
+ }
+ 
+-static void w_SelectWindow(void *handle) { [cocoa_window(handle) makeKeyAndOrderFront:nil]; }
++static void w_SelectWindow(void *handle)
++{
++	NSWindow *window = cocoa_window(handle);
++	move_carbon_window(window, 0);
++	[window makeKeyAndOrderFront:nil];
++}
+ static Boolean w_IsWindowVisible(void *handle)
+ {
+ 	WindowRef native = native_nib_window(handle);
+@@ -1520,6 +1572,11 @@
+ {
+ 	NSWindow *window = cocoa_window(handle);
+ 	NSWindow *reference = cocoa_window(behind);
++	if (window != reference && [window isKindOfClass:[Mac32CarbonWindow class]]) {
++		[carbon_window_order removeObjectIdenticalTo:window];
++		NSUInteger index = reference ? [carbon_window_order indexOfObjectIdenticalTo:reference] : NSNotFound;
++		[carbon_window_order insertObject:window atIndex:index == NSNotFound ? carbon_window_order.count : index + 1];
++	}
+ 	[window orderWindow:NSWindowBelow relativeTo:reference ? reference.windowNumber : 0];
+ }
+ 
+@@ -1544,6 +1601,7 @@
+ 		if (carbon.windowPort) qd_dispose_window_port(carbon.windowPort);
+ 	}
+ 	void (^close)(void) = ^{
++		if (carbon_window) [carbon_window_order removeObjectIdenticalTo:window];
+ 		[window close];
+ 		if (carbon_window) [window release];
+ 	};
+@@ -3575,6 +3633,7 @@
+ 	G("_ActiveNonFloatingWindow", w_ActiveNonFloatingWindow, "o:"),
+ 	G("_GetNextWindow", w_GetNextWindow, "o:o"),
+ 	G("_ShowWindow", w_ShowWindow, "v:o"), G("_HideWindow", w_HideWindow, "v:o"),
++	G("_ShowHide", w_ShowHide, "v:oB"),
+ 	G("_GetWindowClass", w_GetWindowClass, "i:op"),
+ 	G("_CreateWindowGroup", w_CreateWindowGroup, "i:uO"),
+ 	G("_GetWindowGroupOfClass", w_GetWindowGroupOfClass, "o:u"),
+@@ -3663,7 +3722,7 @@
+ 		if (attributes) w_ChangeWindowAttributes(window, attributes, 0);
+ 		if (title) window.title = [[[NSString alloc] initWithBytes:title + 1 length:title[0]
+ 			encoding:NSMacOSRomanStringEncoding] autorelease] ?: @"";
+-		if (visible) [window orderFront:nil];
++		if (visible) w_ShowWindow(window);
+ 	};
+ 	if (NSThread.isMainThread) make_window();
+ 	else dispatch_sync(dispatch_get_main_queue(), make_window);

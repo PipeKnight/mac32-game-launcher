@@ -1,0 +1,46 @@
+diff --git a/src/legacy.m b/src/legacy.m
+index 1e57aca..a449bb3 100644
+--- a/src/legacy.m
++++ b/src/legacy.m
+@@ -1948,6 +1948,33 @@ static OSStatus w_FSpMakeFSRef(const unsigned char *spec, FSRef *target)
+ 	return make_ref_from_pascal_name(volume, directory, spec + 6, target);
+ }
+ 
++static int w_GetDiskFragment(const unsigned char *spec, uint32_t offset, uint32_t length,
++	const unsigned char *name, uint32_t flags, void *connection, void *entry,
++	unsigned char *error_name)
++{
++	if (!spec || spec[6] > 63 || !connection || (name && name[0] > 63))
++		return paramErr;
++	const uint32_t no_address = 0;
++	memcpy(connection, &no_address, sizeof no_address);
++	if (entry) memcpy(entry, &no_address, sizeof no_address);
++
++	FSRef ref;
++	OSStatus status = w_FSpMakeFSRef(spec, &ref);
++	FSCatalogInfo info;
++	if (status == noErr)
++		status = FSGetCatalogInfo(&ref, kFSCatInfoNodeFlags, &info, NULL, NULL, NULL);
++	// mac32 has no CFM loader. Report a missing fragment or a failed
++	// connection; callers can continue through their normal fallback path.
++	if (status == fnfErr) status = cfragNoLibraryErr;
++	else if (status == noErr)
++		status = info.nodeFlags & kFSNodeIsDirectoryMask ? cfragNoLibraryErr : cfragLibConnErr;
++	LOG("Carbon: GetDiskFragment \"%.*s\" (offset %u, length %u, flags %u) -> %d\n",
++		spec[6], spec + 7, offset, length, flags, (int)status);
++	const unsigned char *failed_name = name && name[0] ? name : spec + 6;
++	if (error_name) memmove(error_name, failed_name, (size_t)failed_name[0] + 1);
++	return status;
++}
++
+ static OSStatus ref_from_file_url(CFURLRef url, FSRef *ref)
+ {
+ 	UInt8 path[PATH_MAX];
+@@ -2979,6 +3006,7 @@ static struct hfn legacy_fns[] = {
+ 	G("_FSCreateFork", w_FSCreateFork, "i:pup"),
+ 	G("_FSAllocateFork", w_FSAllocateFork, "i:iuullp"),
+ 	G("_FSpMakeFSRef", w_FSpMakeFSRef, "i:pp"),
++	G("_GetDiskFragment", w_GetDiskFragment, "i:puupuppp"),
+ 	G("_FSMakeFSSpec", w_FSMakeFSSpec, "i:iupp"),
+ 	G("_HSetVol", w_HSetVol, "i:pii"),
+ 	G("_HGetVol", w_HGetVol, "i:ppp"),
