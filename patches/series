@@ -33,3 +33,4 @@ mac32-grid-timedwait.patch
 mac32-grid-qtkit-startup.patch
 mac32-string-iterator-range.patch
 mac32-legacy-md5.patch
+mac32-carbon-menu-bar-height.patch

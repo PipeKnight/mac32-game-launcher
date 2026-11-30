@@ -1,0 +1,32 @@
+--- a/src/carbon_windows.m
++++ b/src/carbon_windows.m
+@@ -28,6 +28,7 @@ extern void HideWindow(WindowRef);
+ extern void BringToFront(WindowRef);
+ extern OSStatus ChangeWindowAttributes(WindowRef, WindowAttributes, WindowAttributes);
+ extern void DisposeWindow(WindowRef);
++extern short GetMBarHeight(void);
+ extern OSStatus GetControlByID(WindowRef, const ControlID *, ControlRef *);
+ extern OSStatus SetControlID(ControlRef, const ControlID *);
+ extern Rect *GetControlBounds(ControlRef, Rect *);
+@@ -3587,12 +3588,21 @@ static OSStatus w_SetMenuBarFromNib(IBNibRef ref, CFStringRef name)
+ 	return status;
+ }
+ 
++static int32_t w_GetMBarHeight(void)
++{
++	if (NSThread.isMainThread) return GetMBarHeight();
++	__block int32_t height;
++	dispatch_sync(dispatch_get_main_queue(), ^{ height = GetMBarHeight(); });
++	return height;
++}
++
+ static struct hfn carbon_windows_fns[] = {
+ 	G("_CreateNibReferenceWithCFBundle", w_CreateNibReferenceWithCFBundle, "i:ooO"),
+ 	G("_CreateNibReference", w_CreateNibReference, "i:oO"),
+ 	G("_DisposeNibReference", w_DisposeNibReference, "v:o"),
+ 	G("_CreateWindowFromNib", w_CreateWindowFromNib, "i:ooO"),
+ 	G("_SetMenuBarFromNib", w_SetMenuBarFromNib, "i:oo"),
++	G("_GetMBarHeight", w_GetMBarHeight, "i:"),
+ 	G("_HIWindowCreate", w_HIWindowCreate, "i:uppupO"),
+ 	R("_CreateNewWindow", t_CreateNewWindow),
+ 	R("_CreateCustomWindow", t_CreateCustomWindow),
