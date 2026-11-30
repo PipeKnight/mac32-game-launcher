@@ -27,10 +27,9 @@ struct GameProfile: Equatable, Sendable {
             environment: ["MAC32_NATIVE_CARBON_QUEUE": "1", "MAC32_GRID2_COMPAT_STARTUP": "1"],
             playtest: "Completed an offline event and reloaded the Steam profile.",
             recommendedSettings: """
-                Use Low quality with Cloth and Water on Low. The M4 benchmark used 1920 × 1080, \
-                VSync off and multisampling off. The optional launcher switch disables Cloth \
-                and Water tessellation in an existing settings file. It keeps your resolution \
-                and the rest of your graphics settings.
+                On a 1512 × 982 desktop, use the fullscreen Retina preset: Low quality, \
+                2× MSAA, and Cloth and Water on Low. You can also disable tessellation \
+                in the existing graphics file without changing the resolution.
                 """
         ),
         .init(

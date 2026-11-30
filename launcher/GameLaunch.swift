@@ -61,7 +61,8 @@ struct PreparedGame: Sendable {
     }
 
     func start(
-        settingsFile: URL?, terminated: @escaping @Sendable (String) -> Void
+        settingsFile: URL?, recommendedGridPreferences: URL? = nil,
+        terminated: @escaping @Sendable (String) -> Void
     ) throws -> Process {
         let output = try FileHandle(forWritingTo: log)
         defer { try? output.close() }
@@ -100,17 +101,20 @@ struct PreparedGame: Sendable {
             terminated(result)
         }
 
-        let change = try settingsFile.flatMap {
-            try GridSettings.disableTessellation(in: $0, backupDirectory: log.deletingLastPathComponent())
-        }
+        let backupDirectory = log.deletingLastPathComponent()
+        var changes: [GridSettings.Change] = []
         do {
+            if let settingsFile,
+               let change = try GridSettings.disableTessellation(in: settingsFile, backupDirectory: backupDirectory) {
+                changes.append(change)
+            }
+            if let recommendedGridPreferences,
+               let change = try GridSettings.applyRecommendation(in: recommendedGridPreferences, backupDirectory: backupDirectory) {
+                changes.append(change)
+            }
             try process.run()
         } catch {
-            // Restore only our own write. A running game or another editor may
-            // already have updated the file independently.
-            if let settingsFile, let change, (try? Data(contentsOf: settingsFile)) == change.updated {
-                try change.original.write(to: settingsFile, options: .atomic)
-            }
+            try GridSettings.restore(changes)
             throw error
         }
         return process
@@ -119,24 +123,72 @@ struct PreparedGame: Sendable {
 
 enum GridSettings {
     struct Change {
+        let file: URL
         let original: Data
         let updated: Data
     }
 
-    static var file: URL {
+    private static var directory: URL {
         FileManager.default.homeDirectoryForCurrentUser.appending(
-            path: "Library/Application Support/Feral Interactive/Grid 2/HardwareSettings/hardware_settings_config.xml"
+            path: "Library/Application Support/Feral Interactive/Grid 2"
         )
     }
 
-    static func disableTessellation(in file: URL, backupDirectory: URL) throws -> Change? {
-        let attributes = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-        guard attributes.isRegularFile == true, attributes.isSymbolicLink != true else {
-            throw LauncherError("GRID 2 settings must be a regular file. Apply Low for Cloth and Water in the game menu.")
+    static var file: URL { directory.appending(path: "HardwareSettings/hardware_settings_config.xml") }
+    static var preferences: URL { directory.appending(path: "Preferences Data") }
+    static let recommendedWidth = 1512
+    static let recommendedHeight = 982
+
+    private static let lowQuality = [
+        "AdvancedFog": "off", "AmbientOcclusion": "low", "Anisotropic": "off",
+        "Cloth": "low", "Crowd": "low", "GroundCover": "low", "NightLighting": "low",
+        "Objects": "medium", "Particles": "low", "PostProcess": "low", "Shadows": "low",
+        "Skidmarks": "off", "Trees": "medium", "VehicleReflections": "low", "Vehicles": "low", "Water": "low",
+    ]
+
+    static func applyRecommendation(in file: URL, backupDirectory: URL) throws -> Change? {
+        let (original, xml) = try read(file)
+        guard let root = xml.rootElement(), root.name == "registry",
+              let setup = registryKey(["HKEY_CURRENT_USER", "Software", "Feral Interactive", "Grid 2", "Setup"], in: root),
+              let direct3D = registryKey(["HKEY_CURRENT_USER", "Software", "IndirectX", "Direct3D", "Config"], in: root) else {
+            throw LauncherError("Unrecognized GRID 2 Preferences Data. Use the game’s graphics menu.")
         }
-        let original = try Data(contentsOf: file)
-        let xml = try XMLDocument(data: original, options: [.nodePreserveAll, .nodeLoadExternalEntitiesNever])
-        guard xml.dtd == nil, let root = xml.rootElement(), root.name == "hardware_settings_config",
+        let qualityChanged = try apply(lowQuality, ofType: "string", to: setup)
+        let displayChanged = try apply(["ScreenW": String(recommendedWidth), "ScreenH": String(recommendedHeight), "FullScreen": "1"],
+                                       ofType: "integer", to: setup)
+        let aaChanged = try apply(["FSAALevel": "2"], ofType: "integer", to: direct3D)
+        guard qualityChanged || displayChanged || aaChanged else { return nil }
+        return try write(xml, original: original, file: file,
+                         backup: backupDirectory.appending(path: "grid2-preferences.before.xml"))
+    }
+
+    private static func registryKey(_ names: [String], in root: XMLElement) -> XMLElement? {
+        names.reduce(Optional(root)) { parent, name in
+            let matches = parent?.elements(forName: "key").filter { $0.attribute(forName: "name")?.stringValue == name }
+            return matches?.count == 1 ? matches?.first : nil
+        }
+    }
+
+    private static func apply(_ values: [String: String], ofType type: String, to key: XMLElement) throws -> Bool {
+        var changed = false
+        for (name, value) in values {
+            let entries = key.elements(forName: "value").filter { $0.attribute(forName: "name")?.stringValue == name }
+            guard entries.count == 1, let entry = entries.first,
+                  entry.attribute(forName: "type")?.stringValue == type,
+                  entry.children?.allSatisfy({ $0.kind == .text }) == true else {
+                throw LauncherError("Unexpected GRID 2 preference \(name). Use the game’s graphics menu.")
+            }
+            if entry.stringValue != value {
+                entry.stringValue = value
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    static func disableTessellation(in file: URL, backupDirectory: URL) throws -> Change? {
+        let (original, xml) = try read(file)
+        guard let root = xml.rootElement(), root.name == "hardware_settings_config",
               root.attribute(forName: "version")?.stringValue == "11" else {
             throw LauncherError("Unrecognized GRID 2 graphics settings. Apply Low for Cloth and Water in the game menu.")
         }
@@ -150,14 +202,44 @@ enum GridSettings {
         }
         guard switches.contains(where: { $0.stringValue == "true" }) else { return nil }
         for setting in switches { setting.stringValue = "false" }
+        return try write(xml, original: original, file: file,
+                         backup: backupDirectory.appending(path: "hardware_settings_config.before.xml"))
+    }
+
+    private static func read(_ file: URL) throws -> (Data, XMLDocument) {
+        let attributes = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard attributes.isRegularFile == true, attributes.isSymbolicLink != true else {
+            throw LauncherError("GRID 2 settings must be a regular file. Use the game’s graphics menu.")
+        }
+        let original = try Data(contentsOf: file)
+        let xml = try XMLDocument(data: original, options: [.nodePreserveAll, .nodeLoadExternalEntitiesNever])
+        guard xml.dtd == nil else {
+            throw LauncherError("Unrecognized GRID 2 settings document. Use the game’s graphics menu.")
+        }
+        return (original, xml)
+    }
+
+    private static func write(_ xml: XMLDocument, original: Data, file: URL, backup: URL) throws -> Change {
         let updated = xml.xmlData(options: [.nodePreserveAll])
-        let backup = backupDirectory.appending(path: "hardware_settings_config.before.xml")
         try original.write(to: backup, options: .withoutOverwriting)
         guard try Data(contentsOf: file) == original else {
             throw LauncherError("GRID 2 settings changed while applying the preset. Retry once the game is closed.")
         }
         try updated.write(to: file, options: .atomic)
-        return Change(original: original, updated: updated)
+        return Change(file: file, original: original, updated: updated)
+    }
+
+    static func restore(_ changes: [Change]) throws {
+        var failure: Error?
+        for change in changes.reversed() {
+            // Leave changes written independently after the launcher's write.
+            guard (try? Data(contentsOf: change.file)) == change.updated else { continue }
+            do { try change.original.write(to: change.file, options: .atomic) }
+            catch { failure = error }
+        }
+        if let failure {
+            throw LauncherError("Couldn’t restore GRID 2 settings: \(failure.localizedDescription). Backups are beside the session log.")
+        }
     }
 }
 

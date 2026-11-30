@@ -31,6 +31,7 @@ final class LauncherModel {
     var status: String?
     var lastLog: URL?
     var applyGridSettings = false
+    var applyRecommendedSettings = false
     var busy = false
     private var process: Process?
 
@@ -39,6 +40,12 @@ final class LauncherModel {
 
     var canApplyGridSettings: Bool {
         profile?.offersTessellationFix == true && FileManager.default.fileExists(atPath: GridSettings.file.path)
+    }
+
+    var canApplyRecommendedSettings: Bool {
+        guard profile?.offersTessellationFix == true, let screen = NSScreen.main else { return false }
+        return screen.frame.size == NSSize(width: GridSettings.recommendedWidth, height: GridSettings.recommendedHeight)
+            && FileManager.default.fileExists(atPath: GridSettings.preferences.path)
     }
 
     func chooseGame() {
@@ -75,6 +82,7 @@ final class LauncherModel {
         profile = nil
         unsupported = nil
         applyGridSettings = false
+        applyRecommendedSettings = false
         status = "Identifying game…"
         Task {
             let result = await Task.detached(priority: .userInitiated) {
@@ -104,6 +112,11 @@ final class LauncherModel {
         let runtime = contents.appending(path: "Helpers/Mac32.app")
         let entitlements = contents.appending(path: "Resources/runtime.entitlements")
         let settings = applyGridSettings && canApplyGridSettings ? GridSettings.file : nil
+        let recommended = applyRecommendedSettings && canApplyRecommendedSettings ? GridSettings.preferences : nil
+        if applyRecommendedSettings && recommended == nil {
+            status = "The GRID 2 preset requires an initialized profile and a 1512 × 982 desktop."
+            return
+        }
         let logs = self.logs
         busy = true
         status = "Preparing \(profile.name)…"
@@ -114,7 +127,7 @@ final class LauncherModel {
                                              entitlements: entitlements, logs: logs)
                 }.value
                 lastLog = game.log
-                process = try game.start(settingsFile: settings) { [weak self] result in
+                process = try game.start(settingsFile: settings, recommendedGridPreferences: recommended) { [weak self] result in
                     Task { @MainActor in
                         self?.status = result
                         self?.process = nil
@@ -207,6 +220,14 @@ private struct LauncherView: View {
             Divider()
             Text("Recommended settings").font(.headline)
             Text(profile.recommendedSettings).fixedSize(horizontal: false, vertical: true)
+            if profile.offersTessellationFix {
+                Toggle("Apply recommended settings", isOn: $model.applyRecommendedSettings)
+                    .disabled(model.busy || !model.canApplyRecommendedSettings)
+                if !model.canApplyRecommendedSettings {
+                    Text("The Retina preset requires a 1512 × 982 desktop and an existing GRID 2 profile.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             if model.canApplyGridSettings {
                 Toggle("Apply the Cloth and Water fix before launch", isOn: $model.applyGridSettings)
                     .disabled(model.busy)

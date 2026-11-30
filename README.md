@@ -20,7 +20,8 @@ The two standalone builds of the original GRID are separate from Steam GRID 2 an
 
 ### Recommended settings and logs
 
-- **GRID 2:** the optional launch switch disables Cloth and Water tessellation in an existing configuration. This avoids the Apple OpenGL hang observed on track load. The original XML is backed up as `hardware_settings_config.before.xml` beside the session log if a change is needed. With GRID 2 closed, copy the backup back to `~/Library/Application Support/Feral Interactive/Grid 2/HardwareSettings/hardware_settings_config.xml` to undo it. The switch starts off, and resolution, antialiasing and saves are left alone. You can also set both effects to **Low** in-game.
+- **GRID 2:** **Apply recommended settings** sets fullscreen `1512 × 982`, Low quality and 2× MSAA on the tested Retina desktop. It requires GRID 2 to have created its preferences. The launcher backs up `Preferences Data` as `grid2-preferences.before.xml` beside the session log. To undo the preset, close the game and restore that backup to `~/Library/Application Support/Feral Interactive/Grid 2/Preferences Data`.
+- GRID 2’s separate Cloth and Water switch disables tessellation in an existing graphics XML without changing its resolution or AA. It backs up the XML as `hardware_settings_config.before.xml`; restore it to `HardwareSettings/hardware_settings_config.xml` inside the GRID 2 settings directory. Both switches start off. You can also set Cloth and Water to **Low** in-game.
 - **Borderlands and Colin McRae Rally:** the game card gives tested starting points; the launcher leaves graphics settings to the game's own controls. Retina resolution and device-specific presets require separate tests per title.
 
 Use **Show Logs** in the launcher. Each session is under `~/Library/Logs/Mac32 Game Launcher/`, with a game-specific helper identity and a `session.log`.

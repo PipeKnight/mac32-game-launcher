@@ -45,6 +45,7 @@ enum Smoke {
             try expect(process.terminationReason == .exit && process.terminationStatus == 0, "normal game exit")
         default:
             try checkSettings()
+            try checkRecommendedGridSettings()
             for path in args {
                 let identity = try GameIdentity.read(URL(fileURLWithPath: path))
                 let profile = try identity.match()
@@ -117,5 +118,50 @@ enum Smoke {
 
     static func expect(_ condition: Bool, _ description: String) throws {
         guard condition else { throw LauncherError("Smoke check failed: \(description)") }
+    }
+
+    static func checkRecommendedGridSettings() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "mac32-grid-preset-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "Preferences Data")
+        let quality = [
+            "AdvancedFog", "AmbientOcclusion", "Anisotropic", "Cloth", "Crowd", "GroundCover", "NightLighting",
+            "Objects", "Particles", "PostProcess", "Shadows", "Skidmarks", "Trees", "VehicleReflections", "Vehicles", "Water",
+        ]
+        let original = Data("""
+            <registry><key name="HKEY_CURRENT_USER"><key name="Software">
+              <key name="Feral Interactive"><key name="Grid 2"><key name="Setup">
+                <value name="ScreenW" type="integer">1920</value>
+                <value name="ScreenH" type="integer">1080</value>
+                <value name="FullScreen" type="integer">0</value>
+                \(quality.map { "<value name=\"\($0)\" type=\"string\">high</value>" }.joined())
+                <value name="PauseOnSuspend" type="integer">1</value>
+              </key></key></key>
+              <key name="IndirectX"><key name="Direct3D"><key name="Config">
+                <value name="FSAALevel" type="integer">0</value>
+              </key></key></key>
+            </key></key></registry>
+            """.utf8)
+        try original.write(to: file)
+        guard let change = try GridSettings.applyRecommendation(in: file, backupDirectory: directory) else {
+            throw LauncherError("Smoke check failed: GRID 2 preset did not change the profile")
+        }
+        let backup = try Data(contentsOf: directory.appending(path: "grid2-preferences.before.xml"))
+        try expect(backup == original, "original GRID 2 preferences backed up byte for byte")
+        let xml = try XMLDocument(contentsOf: file)
+        for (name, value) in [
+            "ScreenW": "1512", "ScreenH": "982", "FullScreen": "1", "FSAALevel": "2",
+            "Cloth": "low", "Water": "low", "PauseOnSuspend": "1",
+        ] {
+            let entries = try xml.nodes(forXPath: "//value[@name='\(name)']")
+            try expect(entries.count == 1 && entries.first?.stringValue == value, "GRID 2 preference \(name)")
+        }
+        let repeatChange = try GridSettings.applyRecommendation(in: file, backupDirectory: directory)
+        try expect(repeatChange == nil, "GRID 2 recommendation reapplies without a write")
+        try GridSettings.restore([change])
+        let restored = try Data(contentsOf: file)
+        try expect(restored == original, "failed launch can restore original GRID 2 preferences")
     }
 }
