@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 @main
@@ -15,17 +16,18 @@ enum Smoke {
         let args = Array(CommandLine.arguments.dropFirst())
         switch args.first {
         case "--grid-editions" where args.count == 3:
-            for (path, expected) in zip(args.dropFirst(), [OriginalGridEdition.extracted, .retail]) {
+            let editions = ["GRID · Extracted-data edition", "GRID · Retail disk-image edition"]
+            for (path, expected) in zip(args.dropFirst(), editions) {
                 let identity = try GameIdentity.read(URL(fileURLWithPath: path))
-                try expect(identity.originalGridEdition == expected, "original GRID edition is identified")
+                try expect(identity.edition?.name == expected, "original GRID edition is identified")
                 try expect(identity.build == "32756", "original GRID build tag is shown")
                 try expect((try? identity.match()) == nil, "original GRID does not receive a Steam profile")
                 let draft = GameIdentity.issueURL(for: identity)
                 let body = URLComponents(url: draft, resolvingAgainstBaseURL: false)?.queryItems?
                     .first(where: { $0.name == "body" })?.value ?? ""
-                try expect(body.contains(expected.rawValue) && !body.contains(identity.app.path),
+                try expect(body.contains(expected) && !body.contains(identity.app.path),
                            "issue includes the detected edition without the local path")
-                print("\(expected.rawValue) (\(identity.build), \(identity.architectureLabel))")
+                print("\(expected) (\(identity.build), \(identity.architectureLabel))")
             }
         case "--reject" where args.count > 1:
             for path in args.dropFirst() {
@@ -45,7 +47,7 @@ enum Smoke {
             )
             print(game.log.path)
             let exited = DispatchSemaphore(value: 0)
-            let process = try game.start(settingsFile: nil) { result in
+            let process = try game.start { result in
                 print(result)
                 exited.signal()
             }
@@ -74,7 +76,7 @@ enum Smoke {
                 let differentFingerprint = GameIdentity(
                     app: identity.app, bundleID: identity.bundleID, version: identity.version,
                     build: identity.build, executable: identity.executable, architectures: identity.architectures,
-                    sha256: String(repeating: "0", count: 64), originalGridEdition: identity.originalGridEdition
+                    sha256: String(repeating: "0", count: 64), edition: identity.edition
                 )
                 let fingerprintRequired = profile.requiredSHA256 != nil
                 try expect(((try? differentFingerprint.match()) == nil) == fingerprintRequired,
@@ -90,7 +92,7 @@ enum Smoke {
             app: identity.app, bundleID: identity.bundleID, version: identity.version,
             build: identity.build + ".different", executable: identity.executable,
             architectures: identity.architectures, sha256: identity.sha256,
-            originalGridEdition: identity.originalGridEdition
+            edition: identity.edition
         )
         return (try? differentBuild.match()) == nil
     }
@@ -167,7 +169,14 @@ enum Smoke {
             </key></key></registry>
             """.utf8)
         try original.write(to: file)
-        guard let change = try GridSettings.applyRecommendation(in: file, backupDirectory: directory) else {
+        let retinaSize = CGSize(width: 1512, height: 982)
+        let unavailable = GridSettings.options(screenSize: nil, settingsDirectory: directory)
+        try expect(unavailable.count == 1 && unavailable[0].unavailableReason != nil,
+                   "the preset is disabled when the display is not qualified")
+        let options = GridSettings.options(screenSize: retinaSize, settingsDirectory: directory)
+        try expect(options.count == 1 && options[0].id == "recommended" && options[0].unavailableReason == nil,
+                   "the profile offers the Retina preset with an initialized settings file")
+        guard let change = try options[0].apply(directory) else {
             throw LauncherError("Smoke check failed: GRID 2 preset did not change the profile")
         }
         let backup = try Data(contentsOf: directory.appending(path: "grid2-preferences.before.xml"))
@@ -182,7 +191,7 @@ enum Smoke {
         }
         let repeatChange = try GridSettings.applyRecommendation(in: file, backupDirectory: directory)
         try expect(repeatChange == nil, "GRID 2 recommendation reapplies without a write")
-        try GridSettings.restore([change])
+        try SettingsChange.restore([change])
         let restored = try Data(contentsOf: file)
         try expect(restored == original, "failed launch can restore original GRID 2 preferences")
     }

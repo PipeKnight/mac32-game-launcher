@@ -30,22 +30,16 @@ final class LauncherModel {
     var unsupported: String?
     var status: String?
     var lastLog: URL?
-    var applyGridSettings = false
-    var applyRecommendedSettings = false
+    var selectedSettings: Set<String> = []
     var busy = false
     private var process: Process?
 
     private let logs = FileManager.default.homeDirectoryForCurrentUser
         .appending(path: "Library/Logs/Mac32 Game Launcher", directoryHint: .isDirectory)
 
-    var canApplyGridSettings: Bool {
-        profile?.offersTessellationFix == true && FileManager.default.fileExists(atPath: GridSettings.file.path)
-    }
-
-    var canApplyRecommendedSettings: Bool {
-        guard profile?.offersTessellationFix == true, let screen = NSScreen.main else { return false }
-        return screen.frame.size == NSSize(width: GridSettings.recommendedWidth, height: GridSettings.recommendedHeight)
-            && FileManager.default.fileExists(atPath: GridSettings.preferences.path)
+    var settings: [GameSetting] {
+        guard let profile else { return [] }
+        return GameProfileCatalog.settings(for: profile, screenSize: NSScreen.main?.frame.size)
     }
 
     func chooseGame() {
@@ -81,8 +75,7 @@ final class LauncherModel {
         identity = nil
         profile = nil
         unsupported = nil
-        applyGridSettings = false
-        applyRecommendedSettings = false
+        selectedSettings = []
         status = "Identifying game…"
         Task {
             let result = await Task.detached(priority: .userInitiated) {
@@ -111,10 +104,9 @@ final class LauncherModel {
         let contents = Bundle.main.bundleURL.appending(path: "Contents")
         let runtime = contents.appending(path: "Helpers/Mac32.app")
         let entitlements = contents.appending(path: "Resources/runtime.entitlements")
-        let settings = applyGridSettings && canApplyGridSettings ? GridSettings.file : nil
-        let recommended = applyRecommendedSettings && canApplyRecommendedSettings ? GridSettings.preferences : nil
-        if applyRecommendedSettings && recommended == nil {
-            status = "The GRID 2 preset requires an initialized profile and a 1512 × 982 desktop."
+        let enabledSettings = settings.filter { selectedSettings.contains($0.id) }
+        if let reason = enabledSettings.compactMap(\.unavailableReason).first {
+            status = reason
             return
         }
         let logs = self.logs
@@ -127,7 +119,7 @@ final class LauncherModel {
                                              entitlements: entitlements, logs: logs)
                 }.value
                 lastLog = game.log
-                process = try game.start(settingsFile: settings, recommendedGridPreferences: recommended) { [weak self] result in
+                process = try game.start(settings: enabledSettings) { [weak self] result in
                     Task { @MainActor in
                         self?.status = result
                         self?.process = nil
@@ -220,17 +212,19 @@ private struct LauncherView: View {
             Divider()
             Text("Recommended settings").font(.headline)
             Text(profile.recommendedSettings).fixedSize(horizontal: false, vertical: true)
-            if profile.offersTessellationFix {
-                Toggle("Apply recommended settings", isOn: $model.applyRecommendedSettings)
-                    .disabled(model.busy || !model.canApplyRecommendedSettings)
-                if !model.canApplyRecommendedSettings {
-                    Text("The Retina preset requires a 1512 × 982 desktop and an existing GRID 2 profile.")
+            ForEach(model.settings) { setting in
+                Toggle(setting.label, isOn: Binding(
+                    get: { model.selectedSettings.contains(setting.id) },
+                    set: { enabled in
+                        if enabled { model.selectedSettings.insert(setting.id) }
+                        else { model.selectedSettings.remove(setting.id) }
+                    }
+                ))
+                .disabled(model.busy || setting.unavailableReason != nil)
+                if let reason = setting.unavailableReason {
+                    Text(reason)
                         .font(.caption).foregroundStyle(.secondary)
                 }
-            }
-            if model.canApplyGridSettings {
-                Toggle("Apply the Cloth and Water fix before launch", isOn: $model.applyGridSettings)
-                    .disabled(model.busy)
             }
             HStack {
                 Text("Keep Steam open and signed in.").foregroundStyle(.secondary)
@@ -247,8 +241,8 @@ private struct LauncherView: View {
             Label("This build isn’t supported yet", systemImage: "exclamationmark.circle.fill")
                 .font(.title3.bold()).foregroundStyle(.red)
             if let identity = model.identity {
-                if let edition = identity.originalGridEdition {
-                    Text(edition.rawValue).font(.headline)
+                if let edition = identity.edition {
+                    Text(edition.name).font(.headline)
                 }
                 Text("\(identity.bundleID) · \(identity.version) (\(identity.build)) · \(identity.architectureLabel)")
                     .textSelection(.enabled)
@@ -267,7 +261,7 @@ private struct SupportedGamesView: View {
             Text("Supported Games").font(.title2.bold())
             Text("Choose the original Mac installation for one of these editions.")
                 .foregroundStyle(.secondary)
-            List(GameProfile.supported, id: \.helperID) { profile in
+            List(GameProfileCatalog.supported, id: \.helperID) { profile in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(profile.name).font(.headline)
                     Text(profile.editionLabel).foregroundStyle(.secondary)

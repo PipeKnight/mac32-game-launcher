@@ -30,7 +30,9 @@ Use **Show Logs** in the launcher. Each session is under `~/Library/Logs/Mac32 G
 
 ## Build from source
 
-Use Apple silicon, macOS 15 or newer, Rosetta and Xcode with the macOS 26.2 SDK. From this repository:
+Use Apple silicon, macOS 15 or newer, Rosetta and Xcode with the macOS 26.2 SDK. The verified profile catalog is in the private [mac-game-compatibility](https://github.com/PipeKnight/mac-game-compatibility) repository. Keep a sibling checkout containing the commit in `profiles-revision`, or set `MAC32_COMPATIBILITY_SOURCE` to its path. The build reads only that commit’s `profiles/` sources; the installed app does not need the checkout or GitHub access.
+
+From this repository:
 
 ```sh
 bash build.sh
@@ -47,8 +49,7 @@ The Intel helper allows dynamic loading of Valve's signed Steam client library f
 After building, compile the smoke runner and pass any installed supported bundles to check the actual build fingerprints:
 
 ```sh
-xcrun swiftc -swift-version 6 -o build/smoke \
-    tests/Smoke.swift launcher/GameProfile.swift launcher/GameLaunch.swift
+bash build.sh --smoke
 build/smoke "/absolute/path/to/Grid 2.app"
 ```
 

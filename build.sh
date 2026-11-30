@@ -2,7 +2,31 @@
 set -euo pipefail
 
 project="$(cd "$(dirname "$0")" && pwd -P)"
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--smoke" ) ]]; then
+    printf 'Usage: bash build.sh [--smoke]\n' >&2
+    exit 2
+fi
+
+profile_source="${MAC32_COMPATIBILITY_SOURCE:-$project/../mac-game-compatibility}"
+profile_revision="$(cat "$project/profiles-revision")"
+if ! git -C "$profile_source" cat-file -e "$profile_revision^{commit}" 2>/dev/null; then
+    printf 'Game profiles require mac-game-compatibility at revision %s.\n' "$profile_revision" >&2
+    printf 'Fetch it in the sibling checkout or set MAC32_COMPATIBILITY_SOURCE to its path.\n' >&2
+    exit 1
+fi
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/mac32-game-launcher.XXXXXX")"
+git -C "$profile_source" archive "$profile_revision" profiles | tar -xf - -C "$scratch"
+profiles=("$scratch/profiles/"*.swift)
+printf 'Game profiles: %s\n' "$profile_revision"
+
+if [[ "${1:-}" == "--smoke" ]]; then
+    mkdir -p "$project/build"
+    xcrun swiftc -swift-version 6 -target arm64-apple-macos15.0 -o "$project/build/smoke" \
+        "$project/tests/Smoke.swift" "$project/launcher/GameProfile.swift" "$project/launcher/GameLaunch.swift" \
+        "${profiles[@]}"
+    exit 0
+fi
+
 runtime="$scratch/mac32"
 dirt3="$scratch/dirt3"
 upstream=dcfed5b9ad1ca1356bddd39ac6a26e564d536c28
@@ -67,7 +91,7 @@ cp "$project/launcher/runtime.entitlements" "$resources/"
 cp "$runtime/COPYING" "$runtime/NOTICE" "$runtime/third_party/LICENSE-Steamworks.NET.txt" "$resources/"
 cp "$LLVM/LICENSE.TXT" "$resources/LICENSE-LLVM.txt"
 xcrun swiftc -swift-version 6 -target arm64-apple-macos15.0 -O \
-    -o "$app/Contents/MacOS/Mac32GameLauncher" "$project/launcher/"*.swift
+    -o "$app/Contents/MacOS/Mac32GameLauncher" "$project/launcher/"*.swift "${profiles[@]}"
 
 for library in "$helper/Contents/MacOS/guest/"*.dylib; do
     codesign --force --sign - "$library"
