@@ -1,7 +1,50 @@
 diff --git a/src/carbon_windows.m b/src/carbon_windows.m
 --- a/src/carbon_windows.m
 +++ b/src/carbon_windows.m
-@@ -1551,6 +1551,34 @@
+@@ -63,6 +63,7 @@
+ @property BOOL windowDefRegions;
+ @property Rect customContentBounds;
+ @property BOOL carbonUnconstrainedFrame;
++@property BOOL retiredGridSplash;
+ @end
+ 
+ @implementation Mac32CarbonWindow
+@@ -129,6 +130,12 @@
+ 	return objc_getAssociatedObject((id)handle, &native_nib_window_key) ? handle : NULL;
+ }
+ 
++static BOOL retired_grid_splash(NSWindow *window)
++{
++	return [window isKindOfClass:[Mac32CarbonWindow class]] &&
++		((Mac32CarbonWindow *)window).retiredGridSplash;
++}
++
+ static HIViewRef native_carbon_view(id handle)
+ {
+ 	Class hi_object = objc_getClass("NSHIObject");
+@@ -169,6 +176,7 @@
+ 		return;
+ 	}
+ 	NSWindow *window = cocoa_window(handle);
++	if (retired_grid_splash(window)) return;
+ 	move_carbon_window(window, 0);
+ 	[window orderFront:nil];
+ 	LOG("Carbon: ShowWindow Cocoa visible = %u\n", (unsigned)window.visible);
+@@ -186,7 +194,7 @@
+ static void w_ShowHide(void *handle, Boolean show)
+ {
+ 	NSWindow *window = cocoa_window(handle);
+-	if (!window) return;
++	if (!window || (show && retired_grid_splash(window))) return;
+ 	void (^set_visibility)(void) = ^{
+ 		if (w_IsWindowVisible(handle) == !!show) return;
+ 		if (!show) {
+@@ -1547,10 +1555,43 @@
+ static void w_SelectWindow(void *handle)
+ {
+ 	NSWindow *window = cocoa_window(handle);
++	if (retired_grid_splash(window)) return;
+ 	move_carbon_window(window, 0);
  	[window makeKeyAndOrderFront:nil];
  }
  
@@ -26,6 +69,10 @@ diff --git a/src/carbon_windows.m b/src/carbon_windows.m
 +		    window.carbonAttributes == splash_attributes &&
 +		    NSWidth(window.frame) == 256 && NSHeight(window.frame) == 256) {
 +			// GRID raises its render window without closing the startup pane.
++			// AppKit can order the pane back in during app activation.
++			window.retiredGridSplash = YES;
++			window.alphaValue = 0;
++			window.ignoresMouseEvents = YES;
 +			w_HideWindow(window);
 +			LOG("GRID: hid startup pane on render-window handoff\n");
 +			return;
@@ -36,7 +83,7 @@ diff --git a/src/carbon_windows.m b/src/carbon_windows.m
  static void w_BringToFront(void *handle)
  {
  	WindowRef native = native_nib_window(handle);
-@@ -1561,6 +1589,7 @@
+@@ -1561,6 +1602,7 @@
  	NSWindow *window = cocoa_window(handle);
  	// Reorder hidden Carbon windows without making them visible in AppKit.
  	move_carbon_window(window, 0);
@@ -44,3 +91,19 @@ diff --git a/src/carbon_windows.m b/src/carbon_windows.m
  	if (window.visible) [window orderFront:nil];
  }
  
+@@ -1604,6 +1646,7 @@
+ static OSStatus w_SetWindowAlpha(void *handle, float alpha)
+ {
+ 	NSWindow *window = cocoa_window(handle);
+ 	if (!window || !(alpha >= 0 && alpha <= 1)) return paramErr;
++	if (retired_grid_splash(window)) return noErr;
+ 	void (^update)(void) = ^{ window.alphaValue = alpha; };
+ 	if (NSThread.isMainThread) update();
+@@ -1627,6 +1670,7 @@
+ static void w_SendBehind(void *handle, void *behind)
+ {
+ 	NSWindow *window = cocoa_window(handle);
++	if (retired_grid_splash(window)) return;
+ 	NSWindow *reference = cocoa_window(behind);
+ 	if (window != reference && [window isKindOfClass:[Mac32CarbonWindow class]]) {
+ 		[carbon_window_order removeObjectIdenticalTo:window];
