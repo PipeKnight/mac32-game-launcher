@@ -14,9 +14,9 @@ A native Apple silicon launcher for selected 32-bit Intel Mac games. It starts t
 | --- | --- | --- |
 | GRID 2 (`44350`) | `1.0 (60249.16319)` | Finished an offline event, quit from the menu and reloaded the Steam profile. |
 | Borderlands: The Pre-Sequel (`261640`) | `1.0.7 (133511)` | Played **Welcome to Helios**, used **Save and Quit**, and reloaded the mission checkpoint. |
-| Colin McRae Rally (`287340`) | Unity `4.3.4f1` | Finished **Australia Stage 2** and quit normally. The eight splits persisted across restart; the penalty-inclusive result was not verified on reload. |
+| Colin McRae Rally (`287340`) | Unity `4.3.4f1` | Finished **Australia Stage 1** offline in a Ford Focus, 16th at `07:06.79`. After a normal quit, **Championship → Resume** restored the standings and time in a fresh process. |
 
-The table describes compatibility playtests. The two standalone builds of the original GRID are separate from Steam GRID 2 and are not recognized as that game. Offline smoke tests of the signed launch path reached GRID 2’s original intro, Borderlands’ title screen after the original **PLAY** button, and Colin’s original configuration window, main menu and normal quit. The save results in the table are from earlier compatibility playtests.
+The two standalone builds of the original GRID are separate from Steam GRID 2 and are not recognized as that game. Offline smoke tests of the signed launch path reached GRID 2’s original intro and Borderlands’ title screen after the original **PLAY** button; their save results are from earlier compatibility playtests. Colin’s championship test used the launcher runtime and a disposable copy of the installation because the game saves inside its `.app`.
 
 ### Recommended settings and logs
 

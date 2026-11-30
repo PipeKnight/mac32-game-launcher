@@ -55,7 +55,7 @@ struct GameProfile: Equatable, Sendable {
             sha256: "98eb0f3ede950c55076e407b31d169df41bc52c2eceb616ddcae76d68dc245f1",
             companion: nil, companionSHA256: nil, adjacentData: nil,
             environment: ["MAC32_GUEST_THREAD_STATE": "1"],
-            playtest: "Finished Australia Stage 2. The split record survived a restart; the result with penalties is unverified.",
+            playtest: "Finished Australia Stage 1 offline and reloaded the championship standings and time.",
             recommendedSettings: """
                 Fullscreen with Unity quality index 0 was tested on M4 in Australia Stage 2. \
                 Select the resolution in the original startup window. No automatic preset is applied.
