@@ -15,6 +15,19 @@ enum Smoke {
     static func run() throws {
         let args = Array(CommandLine.arguments.dropFirst())
         switch args.first {
+        case "--runtime-payload" where args.count == 4:
+            let manifest = URL(fileURLWithPath: args[3])
+            let good = try RuntimePayload.verify(in: URL(fileURLWithPath: args[1]), manifest: manifest)
+            try expect(good.files.count == RuntimePayload.required.count, "runtime includes all guest libraries")
+            try expect((try? RuntimePayload.verify(in: URL(fileURLWithPath: args[2]), manifest: manifest)) == nil,
+                       "a changed guest library invalidates the payload")
+            print("Verified runtime payload \(good.revision); mismatched copy refused.")
+        case "--saga-preparation" where args.count == 2:
+            let identity = try GameIdentity.read(URL(fileURLWithPath: args[1]))
+            try expect(identity.edition?.preparation?.inputKind == .compatibilityLoader,
+                       "the original Steam edition offers the 32-bit Ports recipe")
+            try expect((try? identity.match()) == nil, "experimental Saga preparation is not advertised as a verified profile")
+            print("Steam Saga \(identity.build) recognized for experimental copy preparation.")
         case "--shadowrun-preparation" where args.count == 6:
             let identity = try GameIdentity.read(URL(fileURLWithPath: args[1]))
             guard let preparation = identity.edition?.preparation else {

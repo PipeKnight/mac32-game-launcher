@@ -107,11 +107,17 @@ final class LauncherModel {
         guard !busy, let identity, let preparation = identity.edition?.preparation else { return }
         let input = NSOpenPanel()
         input.title = preparation.inputTitle
-        input.prompt = "Choose Unity"
-        input.allowedContentTypes = [.applicationBundle, .diskImage]
+        switch preparation.inputKind {
+        case .unity:
+            input.prompt = "Choose Unity"
+            input.allowedContentTypes = [.applicationBundle, .diskImage]
+        case .compatibilityLoader:
+            input.prompt = "Choose Loader"
+            input.allowedContentTypes = [.data]
+        }
         input.begin { response in
             input.orderOut(nil)
-            guard response == .OK, let unity = input.url else { return }
+            guard response == .OK, let source = input.url else { return }
             let destination = NSOpenPanel()
             destination.title = "Choose a folder for the separate game copy"
             destination.prompt = "Prepare Copy"
@@ -121,7 +127,7 @@ final class LauncherModel {
             destination.begin { response in
                 destination.orderOut(nil)
                 guard response == .OK, let folder = destination.url else { return }
-                self.prepare(preparation, identity: identity, input: unity, destination: folder)
+                self.prepare(preparation, identity: identity, input: source, destination: folder)
             }
         }
     }
@@ -131,7 +137,7 @@ final class LauncherModel {
         let resources = Bundle.main.bundleURL.appending(path: "Contents/Resources")
         let log = logs.appending(path: "\(preparation.resourceDirectory)-\(UUID().uuidString)/preparation.log")
         busy = true
-        status = "Preparing the Rosetta copy…"
+        status = "Preparing a separate game copy…"
         Task {
             let result = await Task.detached(priority: .userInitiated) {
                 Result { try preparation.prepare(selection: identity, input: input, destination: destination,
@@ -141,7 +147,7 @@ final class LauncherModel {
             switch result {
             case .success(let copy):
                 preparedCopy = copy
-                status = "The Rosetta copy is ready."
+                status = "The game copy is ready."
             case .failure(let error):
                 status = error.localizedDescription
             }
@@ -310,18 +316,23 @@ private struct LauncherView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label(edition.name, systemImage: "flask")
                 .font(.title3.bold())
-            Text("Experimental · 64-bit Unity via Rosetta").font(.subheadline)
+            Text(preparation.inputKind == .unity ? "Experimental · 64-bit Unity via Rosetta" :
+                 "Experimental · 32-bit Ports compatibility loader").font(.subheadline)
             Text(preparation.notes).foregroundStyle(.secondary)
             HStack {
                 if let copy = model.preparedCopy {
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([copy]) }
                     Spacer()
-                    Button("Open Rosetta Copy") { NSWorkspace.shared.open(copy) }
+                    Button(preparation.inputKind == .unity ? "Open Rosetta Copy" : "Open Copy") {
+                        NSWorkspace.shared.open(copy)
+                    }
                         .buttonStyle(.borderedProminent)
                 } else {
-                    Link("Download Unity from Unity Technologies", destination: preparation.download)
+                    Link(preparation.inputKind == .unity ? "Download Unity from Unity Technologies" :
+                         "32-bit Ports build instructions", destination: preparation.download)
                     Spacer()
-                    Button("Prepare Rosetta Copy…", action: model.prepareRosettaCopy)
+                    Button(preparation.inputKind == .unity ? "Prepare Rosetta Copy…" : "Prepare Copy…",
+                           action: model.prepareRosettaCopy)
                         .buttonStyle(.borderedProminent)
                         .disabled(model.busy)
                 }

@@ -27,6 +27,7 @@ if [[ "${1:-}" == "--smoke" ]]; then
     mkdir -p "$project/build"
     xcrun swiftc -swift-version 6 -target arm64-apple-macos15.0 -o "$project/build/smoke" \
         "$project/tests/Smoke.swift" "$project/launcher/GameProfile.swift" "$project/launcher/GameLaunch.swift" \
+        "$project/launcher/RuntimePayload.swift" \
         "${profiles[@]}" "${swift_grid_sites[@]}"
     exit 0
 fi
@@ -94,6 +95,9 @@ for name in libmac32rt libmac32cxx libmac32cxx2 libmac32ios; do
 done
 cp "$project/launcher/runtime.entitlements" "$resources/"
 cp -R "$scratch/profiles/ShadowrunReturns" "$resources/"
+cp -R "$scratch/profiles/Legosaga" "$resources/"
+cp -R "$scratch/profiles/HalfLife" "$resources/"
+cp "$project/licenses/MacLauncher.txt" "$resources/LICENSE-MacLauncher.txt"
 cp "$runtime/COPYING" "$runtime/NOTICE" "$runtime/third_party/LICENSE-Steamworks.NET.txt" "$resources/"
 cp "$LLVM/LICENSE.TXT" "$resources/LICENSE-LLVM.txt"
 xcrun swiftc -swift-version 6 -target arm64-apple-macos15.0 -O \
@@ -103,6 +107,22 @@ for library in "$helper/Contents/MacOS/guest/"*.dylib; do
     codesign --force --sign - "$library"
 done
 codesign --force --sign - --options runtime --entitlements "$resources/runtime.entitlements" "$helper"
+/usr/bin/python3 - "$helper" "$resources/mac32-runtime.json" "$upstream" <<'PY'
+import hashlib, json, pathlib, sys
+
+root = pathlib.Path(sys.argv[1])
+files = ["Contents/MacOS/mac32"] + [
+    f"Contents/MacOS/guest/{name}.dylib"
+    for name in ("libmac32rt", "libmac32cxx", "libmac32cxx2", "libmac32ios")
+]
+entries = []
+for relative in files:
+    data = (root / relative).read_bytes()
+    entries.append({"relativePath": relative, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+pathlib.Path(sys.argv[2]).write_text(json.dumps({
+    "schemaVersion": 1, "revision": sys.argv[3], "files": entries,
+}, indent=2) + "\n")
+PY
 codesign --force --sign - --options runtime "$app"
 codesign --verify --deep --strict "$app"
 printf '\nApplication: %s\n' "$app"

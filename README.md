@@ -8,6 +8,22 @@ Select or drop an original i386 **Shadowrun Returns** app with Unity `4.2.2f1 (5
 
 The bundled preparation script adapts [Jakub Rolka’s MIT-licensed patch](https://github.com/Kub0wy/shadowrun-returns-apple-silicon/tree/2e99f2c483cef541dda9358b0421a99fa14a5a76); its license is shipped alongside the script. Supply the game and Unity files separately.
 
+### Experimental Steam Saga preparation
+
+Select **LEGO Star Wars: The Complete Saga** Steam `1.2.1` (`124676.25672`). **Prepare Copy…** uses the bundled [32-bit Ports packaging code](https://github.com/Yash-Singh1/32-bit-ports/tree/4c3a47defacdc466aa7128ba701f7ee2fbeff26e/native). Supply `game_loader` built with `make GAME=saga build/game_loader` in that project's `native` directory and keep the original `LEGOStarWarsSagaData` beside the Steam app. The output folder contains the signed copy and its separate data. Keep Steam open for the publisher’s ownership check.
+
+### Half-Life native staging
+
+The bundled `Contents/Resources/HalfLife/prepare.py` adapts HLPatcher’s staging recipe. Supply the original Steam game folder, an unpacked arm64 Xash3D FWGS release, the installed output of HLPatcher’s `hlsdk-portable` Half-Life arm64 recipe, and an existing destination directory:
+
+```sh
+/usr/bin/python3 "/path/to/Mac32 Game Launcher.app/Contents/Resources/HalfLife/prepare.py" \
+    "/path/to/Steam/steamapps/common/Half-Life" "/path/to/xash-release" \
+    "/path/to/hlsdk-output" "/path/to/destination"
+```
+
+Run `./xash3d -game valve` from the generated `Half-Life Native` directory. The engine and Valve data come from the supplied inputs. The dedicated startup check passed; the client playtest remains open.
+
 ## Play
 
 1. Install the original Mac game. For a Steam edition, keep Steam open and signed in.

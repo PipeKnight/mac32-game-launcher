@@ -67,7 +67,11 @@ struct PreparedGame: Sendable {
         defer { try? output.close() }
 
         let helper = session.appending(path: "Mac32.app", directoryHint: .isDirectory)
+        try sign(["--verify", "--deep", "--strict", runtime.path], output: output)
         try files.copyItem(at: runtime, to: helper)
+        let manifest = entitlements.deletingLastPathComponent().appending(path: "mac32-runtime.json")
+        let payload = try RuntimePayload.verify(in: helper, manifest: manifest)
+        try output.write(contentsOf: Data("mac32 runtime: \(payload.revision)\n".utf8))
         let plist = helper.appending(path: "Contents/Info.plist")
         guard var info = try PropertyListSerialization.propertyList(from: Data(contentsOf: plist), format: nil)
                 as? [String: Any] else {
@@ -191,7 +195,7 @@ extension GamePreparation {
         try process.run()
         process.waitUntilExit()
         guard process.terminationReason == .exit, process.terminationStatus == 0 else {
-            throw LauncherError("Couldn’t prepare the Rosetta copy. See Show Logs for details.")
+            throw LauncherError("Couldn’t prepare the game copy. See Show Logs for details.")
         }
         return output
     }

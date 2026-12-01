@@ -36,11 +36,14 @@ struct GameEdition: Sendable {
 }
 
 struct GamePreparation: Equatable, Sendable {
+    enum InputKind: Equatable, Sendable { case unity, compatibilityLoader }
+
     let resourceDirectory: String
     let copyName: String
     let inputTitle: String
     let notes: String
     let download: URL
+    var inputKind: InputKind = .unity
 }
 
 struct GameIdentity: Sendable {
