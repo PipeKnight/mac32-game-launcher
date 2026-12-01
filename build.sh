@@ -93,6 +93,7 @@ for name in libmac32rt libmac32cxx libmac32cxx2 libmac32ios; do
     cp "$runtime/Mac32.app/Contents/MacOS/guest/$name.dylib" "$helper/Contents/MacOS/guest/"
 done
 cp "$project/launcher/runtime.entitlements" "$resources/"
+cp -R "$scratch/profiles/ShadowrunReturns" "$resources/"
 cp "$runtime/COPYING" "$runtime/NOTICE" "$runtime/third_party/LICENSE-Steamworks.NET.txt" "$resources/"
 cp "$LLVM/LICENSE.TXT" "$resources/LICENSE-LLVM.txt"
 xcrun swiftc -swift-version 6 -target arm64-apple-macos15.0 -O \

@@ -169,6 +169,34 @@ struct PreparedGame: Sendable {
     }
 }
 
+extension GamePreparation {
+    func prepare(selection: GameIdentity, input: URL, destination: URL, resources: URL, log: URL) throws -> URL {
+        let identity = try GameIdentity.read(selection.app)
+        guard identity.edition?.preparation == self, identity.sha256 == selection.sha256 else {
+            throw LauncherError("The selected game changed. Choose it again.")
+        }
+        let output = destination.appending(path: copyName, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let logFile = try FileHandle(forWritingTo: log, creatingWith: "Preparing \(identity.edition?.name ?? copyName)\n")
+        defer { try? logFile.close() }
+
+        let script = resources.appending(path: "\(resourceDirectory)/patch.sh")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = [script.path, identity.app.path, input.path, destination.path]
+        process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+        process.standardOutput = logFile
+        process.standardError = logFile
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationReason == .exit, process.terminationStatus == 0 else {
+            throw LauncherError("Couldn’t prepare the Rosetta copy. See Show Logs for details.")
+        }
+        return output
+    }
+}
+
 private extension FileHandle {
     convenience init(forWritingTo url: URL, creatingWith header: String) throws {
         try Data(header.utf8).write(to: url, options: .withoutOverwriting)

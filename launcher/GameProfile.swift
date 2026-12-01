@@ -32,6 +32,15 @@ struct GameEdition: Sendable {
     let name: String
     let build: String?
     let unsupportedReason: String?
+    var preparation: GamePreparation? = nil
+}
+
+struct GamePreparation: Equatable, Sendable {
+    let resourceDirectory: String
+    let copyName: String
+    let inputTitle: String
+    let notes: String
+    let download: URL
 }
 
 struct GameIdentity: Sendable {

@@ -30,6 +30,7 @@ final class LauncherModel {
     var unsupported: String?
     var status: String?
     var lastLog: URL?
+    var preparedCopy: URL?
     var selectedSettings: Set<String> = []
     var busy = false
     private var process: Process?
@@ -75,6 +76,7 @@ final class LauncherModel {
         identity = nil
         profile = nil
         unsupported = nil
+        preparedCopy = nil
         selectedSettings = []
         status = "Identifying game…"
         Task {
@@ -97,6 +99,52 @@ final class LauncherModel {
                 unsupported = error.localizedDescription
             }
             status = nil
+            busy = false
+        }
+    }
+
+    func prepareRosettaCopy() {
+        guard !busy, let identity, let preparation = identity.edition?.preparation else { return }
+        let input = NSOpenPanel()
+        input.title = preparation.inputTitle
+        input.prompt = "Choose Unity"
+        input.allowedContentTypes = [.applicationBundle, .diskImage]
+        input.begin { response in
+            input.orderOut(nil)
+            guard response == .OK, let unity = input.url else { return }
+            let destination = NSOpenPanel()
+            destination.title = "Choose a folder for the separate game copy"
+            destination.prompt = "Prepare Copy"
+            destination.canChooseFiles = false
+            destination.canChooseDirectories = true
+            destination.canCreateDirectories = true
+            destination.begin { response in
+                destination.orderOut(nil)
+                guard response == .OK, let folder = destination.url else { return }
+                self.prepare(preparation, identity: identity, input: unity, destination: folder)
+            }
+        }
+    }
+
+    private func prepare(_ preparation: GamePreparation, identity: GameIdentity, input: URL, destination: URL) {
+        guard !busy, self.identity?.app == identity.app else { return }
+        let resources = Bundle.main.bundleURL.appending(path: "Contents/Resources")
+        let log = logs.appending(path: "\(preparation.resourceDirectory)-\(UUID().uuidString)/preparation.log")
+        busy = true
+        status = "Preparing the Rosetta copy…"
+        Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try preparation.prepare(selection: identity, input: input, destination: destination,
+                                                 resources: resources, log: log) }
+            }.value
+            if FileManager.default.fileExists(atPath: log.path) { lastLog = log }
+            switch result {
+            case .success(let copy):
+                preparedCopy = copy
+                status = "The Rosetta copy is ready."
+            case .failure(let error):
+                status = error.localizedDescription
+            }
             busy = false
         }
     }
@@ -160,6 +208,8 @@ private struct LauncherView: View {
             dropZone
             if let profile = model.profile {
                 gameCard(profile)
+            } else if let edition = model.identity?.edition, let preparation = edition.preparation {
+                preparationCard(edition, preparation)
             } else if let unsupported = model.unsupported {
                 unsupportedCard(unsupported)
             }
@@ -253,6 +303,29 @@ private struct LauncherView: View {
             }
             Text(reason).foregroundStyle(.secondary)
             Link("Create GitHub Issue…", destination: GameIdentity.issueURL(for: model.identity))
+        }
+    }
+
+    private func preparationCard(_ edition: GameEdition, _ preparation: GamePreparation) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(edition.name, systemImage: "flask")
+                .font(.title3.bold())
+            Text("Experimental · 64-bit Unity via Rosetta").font(.subheadline)
+            Text(preparation.notes).foregroundStyle(.secondary)
+            HStack {
+                if let copy = model.preparedCopy {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([copy]) }
+                    Spacer()
+                    Button("Open Rosetta Copy") { NSWorkspace.shared.open(copy) }
+                        .buttonStyle(.borderedProminent)
+                } else {
+                    Link("Download Unity from Unity Technologies", destination: preparation.download)
+                    Spacer()
+                    Button("Prepare Rosetta Copy…", action: model.prepareRosettaCopy)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.busy)
+                }
+            }
         }
     }
 }

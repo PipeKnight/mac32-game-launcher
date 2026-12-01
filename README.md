@@ -2,6 +2,12 @@
 
 A native Apple silicon launcher for selected 32-bit Intel Mac games. It starts the original Mac installation in mac32 under Rosetta and uses the game's original Steam integration where applicable.
 
+### Experimental Rosetta preparation: Shadowrun Returns
+
+Select or drop an original i386 **Shadowrun Returns** app with Unity `4.2.2f1 (54f0fc09defb)`. Choose **Prepare Rosetta Copy…**, select the official Unity 4.2.2 disk image or its extracted `Unity.app` or `UnityPlayer.app`, and choose a destination folder. The launcher creates `Shadowrun-AppleSilicon.app` alongside your chosen files and can open it in Rosetta. It leaves the original game in place and refuses to replace an existing prepared copy. The community project reports local save/load; Steam Cloud and achievements are unavailable. This route remains experimental in our launcher.
+
+The bundled preparation script adapts [Jakub Rolka’s MIT-licensed patch](https://github.com/Kub0wy/shadowrun-returns-apple-silicon/tree/2e99f2c483cef541dda9358b0421a99fa14a5a76); its license is shipped alongside the script. Supply the game and Unity files separately.
+
 ## Play
 
 1. Install the original Mac game. For a Steam edition, keep Steam open and signed in.

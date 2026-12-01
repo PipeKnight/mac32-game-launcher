@@ -15,6 +15,23 @@ enum Smoke {
     static func run() throws {
         let args = Array(CommandLine.arguments.dropFirst())
         switch args.first {
+        case "--shadowrun-preparation" where args.count == 6:
+            let identity = try GameIdentity.read(URL(fileURLWithPath: args[1]))
+            guard let preparation = identity.edition?.preparation else {
+                throw LauncherError("Shadowrun’s original i386 build was not recognized.")
+            }
+            try expect((try? identity.match()) == nil, "experimental preparation stays out of verified profiles")
+            let input = URL(fileURLWithPath: args[2])
+            let destination = URL(fileURLWithPath: args[3])
+            let resources = URL(fileURLWithPath: args[4])
+            let log = URL(fileURLWithPath: args[5])
+            let copy = try preparation.prepare(selection: identity, input: input, destination: destination,
+                                               resources: resources, log: log)
+            let prepared = try GameIdentity.read(copy)
+            try expect(prepared.architectures.contains("x86_64") && prepared.edition?.preparation == nil,
+                       "the Rosetta copy has a 64-bit player and does not offer re-patching")
+            try expect(try GameIdentity.read(identity.app).sha256 == identity.sha256, "original player stays unchanged")
+            print("Shadowrun selected through the profile catalog; signed Rosetta copy prepared.")
         case "--dirt3-settings" where args.count == 3:
             let identity = try GameIdentity.read(URL(fileURLWithPath: args[1]))
             let profile = try identity.match()
