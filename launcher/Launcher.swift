@@ -28,6 +28,7 @@ final class LauncherModel {
     var identity: GameIdentity?
     var profile: GameProfile?
     var unsupported: String?
+    var verifiedEdition: URL?
     var status: String?
     var lastLog: URL?
     var selectedSettings: Set<String> = []
@@ -75,6 +76,7 @@ final class LauncherModel {
         identity = nil
         profile = nil
         unsupported = nil
+        verifiedEdition = nil
         selectedSettings = []
         status = "Identifying game…"
         Task {
@@ -91,7 +93,11 @@ final class LauncherModel {
                 case .success(let profile):
                     self.profile = profile
                     selectedSettings = Set(settings.filter { $0.selectedByDefault && $0.unavailableReason == nil }.map(\.id))
-                case .failure(let error): unsupported = error.localizedDescription
+                case .failure(let error):
+                    unsupported = error.localizedDescription
+                    verifiedEdition = await Task.detached(priority: .userInitiated) {
+                        identity.verifiedEditionNearby()
+                    }.value
                 }
             case .failure(let error):
                 unsupported = error.localizedDescription
@@ -252,6 +258,10 @@ private struct LauncherView: View {
                     .textSelection(.enabled)
             }
             Text(reason).foregroundStyle(.secondary)
+            if let app = model.verifiedEdition {
+                Button("Use Verified Edition: \(app.lastPathComponent)") { model.inspect(app) }
+                    .disabled(model.busy)
+            }
             Link("Create GitHub Issue…", destination: GameIdentity.issueURL(for: model.identity))
         }
     }
