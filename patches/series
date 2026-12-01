@@ -36,3 +36,4 @@ mac32-legacy-md5.patch
 mac32-carbon-menu-bar-height.patch
 mac32-carbon-bring-to-front.patch
 mac32-grid-splash-handoff.patch
+mac32-grid2-window-bounds.patch

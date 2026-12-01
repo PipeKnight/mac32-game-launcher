@@ -1,0 +1,22 @@
+diff --git a/src/carbon_windows.m b/src/carbon_windows.m
+--- a/src/carbon_windows.m
++++ b/src/carbon_windows.m
+@@ -1248,9 +1248,16 @@ static OSStatus w_HIWindowSetBounds(void *handle, uint32_t region, uint32_t space
+ 	if (space != kHICoordSpace72DPIGlobal && space != kHICoordSpaceScreenPixel) return unimpErr;
+ 	NSRect rect = screen_rect(convert_screen_rect(*bounds, space, kHICoordSpace72DPIGlobal));
+ 	if (region != kWindowStructureRgn) rect = [window frameRectForContentRect:rect];
++	Mac32CarbonWindow *carbon = [window isKindOfClass:[Mac32CarbonWindow class]]
++		? (Mac32CarbonWindow *)window : nil;
++	// GRID 2 retries the placement until the requested content bounds round-trip.
++	const char *grid2 = getenv("MAC32_GRID2_COMPAT_STARTUP");
++	BOOL exact = carbon && region == kWindowContentRgn && grid2 && !strcmp(grid2, "1");
++	BOOL wasUnconstrained = carbon.carbonUnconstrainedFrame;
++	if (exact) carbon.carbonUnconstrainedFrame = YES;
+ 	[window setFrame:rect display:YES];
+-	if ([window isKindOfClass:[Mac32CarbonWindow class]]) {
+-		Mac32CarbonWindow *carbon = (Mac32CarbonWindow *)window;
++	if (exact) carbon.carbonUnconstrainedFrame = wasUnconstrained;
++	if (carbon) {
+ 		struct hi_rect32 content;
+ 		if ((carbon.windowDef || carbon.windowPort) &&
+ 		    w_HIWindowGetBounds(window, kWindowContentRgn, kHICoordSpace72DPIGlobal, &content) == noErr) {

@@ -338,14 +338,18 @@ enum Smoke {
               </key></key></key>
             </key></key></registry>
             """.utf8)
-        try original.write(to: file)
         let retinaSize = CGSize(width: 1512, height: 982)
+        let uninitialized = GridSettings.options(screenSize: retinaSize, settingsDirectory: directory)
+        try expect(uninitialized.count == 2 && uninitialized.allSatisfy { $0.unavailableReason != nil },
+                   "the Retina preset and window setting require an initialized GRID 2 profile")
+        try original.write(to: file)
         let unavailable = GridSettings.options(screenSize: nil, settingsDirectory: directory)
-        try expect(unavailable.count == 1 && unavailable[0].unavailableReason != nil,
+        try expect(unavailable.first(where: { $0.id == "recommended" })?.unavailableReason != nil,
                    "the preset is disabled when the display is not qualified")
         let options = GridSettings.options(screenSize: retinaSize, settingsDirectory: directory)
-        try expect(options.count == 1 && options[0].id == "recommended" && options[0].unavailableReason == nil,
-                   "the profile offers the Retina preset with an initialized settings file")
+        try expect(options.map(\.id) == ["recommended", "windowed"] &&
+                   options.allSatisfy { $0.unavailableReason == nil },
+                   "the initialized profile offers the Retina preset followed by the window setting")
         guard let change = try options[0].apply(directory) else {
             throw LauncherError("Smoke check failed: GRID 2 preset did not change the profile")
         }
@@ -361,8 +365,16 @@ enum Smoke {
         }
         let repeatChange = try GridSettings.applyRecommendation(in: file, backupDirectory: directory)
         try expect(repeatChange == nil, "GRID 2 recommendation reapplies without a write")
-        try SettingsChange.restore([change])
+        guard let windowChange = try options[1].apply(directory) else {
+            throw LauncherError("Smoke check failed: GRID 2 window setting did not change the preset")
+        }
+        let windowXML = try XMLDocument(contentsOf: file)
+        let windowMode = try windowXML.nodes(forXPath: "//value[@name='FullScreen']").first?.stringValue
+        let windowAA = try windowXML.nodes(forXPath: "//value[@name='FSAALevel']").first?.stringValue
+        try expect(windowMode == "0" && windowAA == "2", "window setting overrides only fullscreen")
+        try expect(try options[1].apply(directory) == nil, "window setting reapplies without a write")
+        try SettingsChange.restore([change, windowChange])
         let restored = try Data(contentsOf: file)
-        try expect(restored == original, "failed launch can restore original GRID 2 preferences")
+        try expect(restored == original, "failed launch can restore original GRID 2 preferences after both options")
     }
 }
