@@ -17,13 +17,17 @@ fi
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/mac32-game-launcher.XXXXXX")"
 git -C "$profile_source" archive "$profile_revision" profiles | tar -xf - -C "$scratch"
 profiles=("$scratch/profiles/"*.swift)
+grid_sites="$scratch/profiles/GridPatchSites"
+grid_sites_object="$scratch/GridPatchSites.o"
+swift_grid_sites=(-import-objc-header "$grid_sites.h" "$grid_sites_object")
 printf 'Game profiles: %s\n' "$profile_revision"
+xcrun clang -target arm64-apple-macos15.0 -O -c "$grid_sites.c" -o "$grid_sites_object"
 
 if [[ "${1:-}" == "--smoke" ]]; then
     mkdir -p "$project/build"
     xcrun swiftc -swift-version 6 -target arm64-apple-macos15.0 -o "$project/build/smoke" \
         "$project/tests/Smoke.swift" "$project/launcher/GameProfile.swift" "$project/launcher/GameLaunch.swift" \
-        "${profiles[@]}"
+        "${profiles[@]}" "${swift_grid_sites[@]}"
     exit 0
 fi
 
@@ -57,6 +61,7 @@ done
 while IFS= read -r patch; do
     git -C "$runtime" apply "$project/patches/$patch"
 done < "$project/patches/series"
+cp "$grid_sites.c" "$grid_sites.h" "$runtime/patches/"
 
 if [[ -n "${MAC32_LLVM_SOURCE:-}" ]]; then
     source="$(cd "$MAC32_LLVM_SOURCE" && pwd -P)"
@@ -91,7 +96,7 @@ cp "$project/launcher/runtime.entitlements" "$resources/"
 cp "$runtime/COPYING" "$runtime/NOTICE" "$runtime/third_party/LICENSE-Steamworks.NET.txt" "$resources/"
 cp "$LLVM/LICENSE.TXT" "$resources/LICENSE-LLVM.txt"
 xcrun swiftc -swift-version 6 -target arm64-apple-macos15.0 -O \
-    -o "$app/Contents/MacOS/Mac32GameLauncher" "$project/launcher/"*.swift "${profiles[@]}"
+    -o "$app/Contents/MacOS/Mac32GameLauncher" "$project/launcher/"*.swift "${profiles[@]}" "${swift_grid_sites[@]}"
 
 for library in "$helper/Contents/MacOS/guest/"*.dylib; do
     codesign --force --sign - "$library"

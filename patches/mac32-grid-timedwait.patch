@@ -1,7 +1,8 @@
 --- /dev/null
 +++ b/patches/grid_timedwait.c
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,33 @@
 +#include "../src/patches.h"
++#include "GridPatchSites.h"
 +#include <stdatomic.h>
 +
 +extern int macho_section(struct image *, const char *, const char *, g32 *, uint32_t *);
@@ -15,8 +16,10 @@
 +
 +static int apply(struct image *image)
 +{
-+	// Return address of the async file handler's timed wait, relative to __text.
-+	const uint32_t offset = 0xa05e75 - 0x26f0;
++	size_t length;
++	const uint8_t *file = macho_file_bytes(image, &length);
++	if (!grid_patch_sites_match(file, length)) return 0;
++	const uint32_t offset = GRID_TIMEDWAIT_CALL_OFFSET + 5;
 +	g32 text;
 +	uint32_t size;
 +	if (!macho_section(image, "__TEXT", "__text", &text, &size) || offset >= size)
@@ -27,8 +30,7 @@
 +
 +const struct guest_patch patch_grid_timedwait = {
 +	.library = "GRID",
-+	.sha256 = "e49717a8049e84efb8790ef4a7e61a5a49badf57c4fcd96e159bf3ad746ff224",
-+	.game = "GRID standalone, loose-data edition",
++	.game = "Original GRID",
 +	.what = "normalize async file-handler wait deadlines",
 +	.apply = apply,
 +};

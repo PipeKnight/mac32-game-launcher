@@ -29,6 +29,7 @@ enum Smoke {
                 let identity = try GameIdentity.read(URL(fileURLWithPath: path))
                 try expect(identity.edition?.name == expected, "original GRID edition is identified")
                 try expect(identity.build == "32756", "original GRID build tag is shown")
+                try checkGridPatchSites(try GameIdentity.binaryURL(in: identity.app, named: identity.executable))
                 if index == 0 {
                     let profile = try identity.match()
                     try expect(profile.steamID == nil && profile.freshHelper, "extracted GRID uses a fresh standalone helper")
@@ -115,6 +116,34 @@ enum Smoke {
             edition: identity.edition
         )
         return (try? differentBuild.match()) == nil
+    }
+
+    static func checkGridPatchSites(_ executable: URL) throws {
+        let bytes = try Data(contentsOf: executable)
+        func matches(_ data: Data) -> Bool {
+            data.withUnsafeBytes { grid_patch_sites_match($0.baseAddress, $0.count) }
+        }
+        try expect(matches(bytes), "both GRID call sites and imports match")
+
+        var differentFile = bytes
+        differentFile.append(0x5a)
+        try expect(matches(differentFile), "GRID patch matching accepts a different file hash")
+
+        for sequence in [
+            Data([0xc7, 0x04, 0x24, 0x6d, 0x69, 0x74, 0x71, 0xe8, 0xe3, 0xe3, 0x2c, 0x00]),
+            Data([0x89, 0xcf, 0xe8, 0xdb, 0x1f, 0x26, 0x00, 0x89, 0xf9, 0x83, 0xb9, 0xc0]),
+            Data("_Gestalt\0".utf8),
+            Data("_pthread_cond_timedwait\0".utf8),
+        ] {
+            var changed = bytes
+            var replaced = false
+            while let range = changed.range(of: sequence) {
+                changed[range.lowerBound] ^= 0x80
+                replaced = true
+            }
+            try expect(replaced && !matches(changed), "GRID patch matching rejects changed instructions or imports")
+        }
+        print("GRID instruction and import checks passed for \(executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().lastPathComponent).")
     }
 
     static func checkGridHelper(_ identity: GameIdentity, profile: GameProfile, launcher: String) throws {

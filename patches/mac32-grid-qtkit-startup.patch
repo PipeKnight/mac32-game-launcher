@@ -1,7 +1,8 @@
 --- /dev/null
 +++ b/patches/grid_qtkit_startup.c
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,47 @@
 +#include "../src/patches.h"
++#include "GridPatchSites.h"
 +#include <Carbon/Carbon.h>
 +#include <string.h>
 +
@@ -23,8 +24,11 @@
 +
 +static int apply(struct image *image)
 +{
++	size_t length;
++	const uint8_t *file = macho_file_bytes(image, &length);
++	if (!grid_patch_sites_match(file, length)) return 0;
 +	static const uint8_t expected[] = {0xe8, 0xe3, 0xe3, 0x2c, 0x00};
-+	const uint32_t offset = 0x998814 - 0x26f0;
++	const uint32_t offset = GRID_QUICKTIME_CALL_OFFSET;
 +	g32 text;
 +	uint32_t size;
 +	if (!macho_section(image, "__TEXT", "__text", &text, &size) ||
@@ -40,8 +44,7 @@
 +
 +const struct guest_patch patch_grid_qtkit_startup = {
 +	.library = "GRID",
-+	.sha256 = "e49717a8049e84efb8790ef4a7e61a5a49badf57c4fcd96e159bf3ad746ff224",
-+	.game = "GRID standalone, loose-data edition",
++	.game = "Original GRID",
 +	.what = "check QTKit playback support at startup",
 +	.apply = apply,
 +};
