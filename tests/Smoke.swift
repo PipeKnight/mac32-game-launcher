@@ -15,6 +15,21 @@ enum Smoke {
     static func run() throws {
         let args = Array(CommandLine.arguments.dropFirst())
         switch args.first {
+        case "--steam-library" where args.count == 1 || args.count == 2:
+            try checkSteamLibrary()
+            if args.count == 2 {
+                let games = SteamLibrary.installedMacGames(at: URL(fileURLWithPath: args[1]))
+                let grid2 = games.filter { $0.appID == "44350" }.compactMap { game in
+                    try? GameIdentity.read(game.app).match()
+                }
+                try expect(grid2.contains { $0.steamID == "44350" }, "discovered GRID 2 selects its verified profile")
+                let saga = try games.filter { $0.appID == "32440" }.compactMap { game in
+                    try GameIdentity.read(game.app).edition?.preparation
+                }
+                try expect(saga.contains { $0.inputKind == .compatibilityLoader },
+                           "discovered Saga selects its experimental preparation")
+                print("Found \(games.count) Mac bundles; GRID 2 matched its verified profile and Saga its experimental recipe.")
+            }
         case "--runtime-payload" where args.count == 4:
             let manifest = URL(fileURLWithPath: args[3])
             let good = try RuntimePayload.verify(in: URL(fileURLWithPath: args[1]), manifest: manifest)
@@ -22,12 +37,39 @@ enum Smoke {
             try expect((try? RuntimePayload.verify(in: URL(fileURLWithPath: args[2]), manifest: manifest)) == nil,
                        "a changed guest library invalidates the payload")
             print("Verified runtime payload \(good.revision); mismatched copy refused.")
-        case "--saga-preparation" where args.count == 2:
+        case "--saga-preparation" where args.count == 2 || args.count == 5:
             let identity = try GameIdentity.read(URL(fileURLWithPath: args[1]))
-            try expect(identity.edition?.preparation?.inputKind == .compatibilityLoader,
-                       "the original Steam edition offers the 32-bit Ports recipe")
+            guard let preparation = identity.edition?.preparation, preparation.inputKind == .compatibilityLoader else {
+                throw LauncherError("The original Steam edition did not offer the 32-bit Ports recipe.")
+            }
             try expect((try? identity.match()) == nil, "experimental Saga preparation is not advertised as a verified profile")
             print("Steam Saga \(identity.build) recognized for experimental copy preparation.")
+            if args.count == 5 {
+                let resources = URL(fileURLWithPath: args[2]).appending(path: "Contents/Resources")
+                let destination = URL(fileURLWithPath: args[3])
+                let log = URL(fileURLWithPath: args[4])
+                let copy = try preparation.prepare(selection: identity, input: nil, destination: destination,
+                                                   resources: resources, log: log)
+                let prepared = try GameIdentity.read(copy)
+                try expect(prepared.architectures == ["x86_64"], "the copy uses the bundled Intel loader")
+                let image = copy.appending(path: "Contents/SharedSupport/LEGOCompleteSaga.image")
+                try expect(try GameIdentity.hash(image) == identity.sha256, "the copied i386 game image is byte-identical")
+                try expect(try GameIdentity.read(identity.app).sha256 == identity.sha256, "original player stays unchanged")
+                let loader = try GameIdentity.binaryURL(in: copy, named: prepared.executable)
+                let loaderHash = try GameIdentity.hash(loader)
+                let bundled = resources.deletingLastPathComponent().appending(path: "Helpers/game_loader")
+                // Packaging signs the copied executable again; validate the architecture and
+                // test that refusing a second preparation leaves this signed output in place.
+                try expect(GameIdentity.architectures(of: bundled) == ["x86_64"], "the launcher includes an Intel loader")
+                let repeatLog = log.deletingLastPathComponent()
+                    .appending(path: "\(log.deletingPathExtension().lastPathComponent)-existing-output.log")
+                let repeated = try? preparation.prepare(selection: identity, input: nil, destination: destination,
+                                                        resources: resources, log: repeatLog)
+                try expect(repeated == nil && (try String(contentsOf: repeatLog, encoding: .utf8)).contains("FileExistsError"),
+                           "preparation refuses to replace an existing output")
+                try expect(try GameIdentity.hash(loader) == loaderHash, "refusal leaves the existing copy intact")
+                print("Steam Saga copy prepared with the bundled loader; existing output refused and preserved.")
+            }
         case "--shadowrun-preparation" where args.count == 6:
             let identity = try GameIdentity.read(URL(fileURLWithPath: args[1]))
             guard let preparation = identity.edition?.preparation else {
@@ -136,6 +178,63 @@ enum Smoke {
             }
             print("Smoke checks passed.")
         }
+    }
+
+    static func checkSteamLibrary() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: "mac32-steam-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try files.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: root) }
+        let primary = root.appending(path: "Steam")
+        let external = root.appending(path: "External Library")
+        let legacy = root.appending(path: "Legacy Library")
+        let alias = root.appending(path: "External Alias")
+        try files.createSymbolicLink(at: alias, withDestinationURL: external)
+
+        func manifest(_ filenameID: Int, at library: URL, _ body: String) throws {
+            let steamapps = library.appending(path: "steamapps")
+            try files.createDirectory(at: steamapps, withIntermediateDirectories: true)
+            try Data(body.utf8).write(to: steamapps.appending(path: "appmanifest_\(filenameID).acf"))
+        }
+
+        for (id, library, bundle) in [
+            (10, primary, "Primary.app"),
+            (20, external, "Nested/External.app"),
+            (30, legacy, "Legacy.app"),
+            (40, primary, "Malformed.app"),
+            (50, primary, "ID mismatch.app"),
+        ] {
+            let contents = library.appending(path: "steamapps/common/Game \(id)/\(bundle)/Contents")
+            try files.createDirectory(at: contents, withIntermediateDirectories: true)
+            try Data("<plist version=\"1.0\"><dict/></plist>".utf8).write(to: contents.appending(path: "Info.plist"))
+        }
+        try manifest(10, at: primary, #""AppState" { "appid" "10" "installdir" "Game 10" "name" "Alpha" }"#)
+        try manifest(20, at: external, #""AppState" { "appid" "20" "installdir" "Game 20" "name" "Beta \"Mac\"" }"#)
+        try manifest(30, at: legacy, #"AppState { appid 30 installdir "Game 30" }"#)
+        try manifest(40, at: primary, #""AppState" { "appid" "40" "installdir" "Game 40""#)
+        try manifest(50, at: primary, #""AppState" { "appid" "51" "installdir" "Game 50" }"#)
+        try manifest(60, at: primary, #""AppState" { "appid" "60" "installdir" "../common/Game 10" }"#)
+
+        let libraries = primary.appending(path: "steamapps/libraryfolders.vdf")
+        try Data("""
+            \u{feff}// Steam libraries
+            "libraryfolders"
+            {
+                "0" { "path" "\(primary.path)" }
+                "1" { "path" "\(external.path)" "apps" { "20" "1" } }
+                "2" "\(legacy.path)"
+                "3" "\(alias.path)"
+            }
+            """.utf8).write(to: libraries)
+        let games = SteamLibrary.installedMacGames(at: primary)
+        try expect(games.map(\.appID) == ["10", "20", "30"], "Steam scans each valid library once and skips invalid manifests")
+        try expect(games.map(\.name) == ["Alpha", "Beta \"Mac\"", "Game 30"], "Steam display names parse or fall back to the folder")
+        try expect(games.map { $0.app.lastPathComponent } == ["Primary.app", "External.app", "Legacy.app"],
+                   "Steam finds direct and nested Mac bundles")
+        try Data(#""libraryfolders" {"#.utf8).write(to: libraries)
+        try expect(SteamLibrary.installedMacGames(at: primary).map(\.appID) == ["10"],
+                   "default Steam library works even when the external library list is invalid")
+        print("Steam discovery fixtures passed: default, external, legacy, duplicate and malformed entries.")
     }
 
     static func rejectsModifiedBuild(_ identity: GameIdentity) -> Bool {

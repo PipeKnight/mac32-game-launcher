@@ -10,7 +10,7 @@ The bundled preparation script adapts [Jakub Rolka’s MIT-licensed patch](https
 
 ### Experimental Steam Saga preparation
 
-Select **LEGO Star Wars: The Complete Saga** Steam `1.2.1` (`124676.25672`). **Prepare Copy…** uses the bundled [32-bit Ports packaging code](https://github.com/Yash-Singh1/32-bit-ports/tree/4c3a47defacdc466aa7128ba701f7ee2fbeff26e/native). Supply `game_loader` built with `make GAME=saga build/game_loader` in that project's `native` directory and keep the original `LEGOStarWarsSagaData` beside the Steam app. The output folder contains the signed copy and its separate data. Keep Steam open for the publisher’s ownership check.
+Select **LEGO Star Wars: The Complete Saga** Steam `1.2.1` (`124676.25672`). **Prepare Copy…** uses the bundled [32-bit Ports loader and packaging code](https://github.com/Yash-Singh1/32-bit-ports/tree/4c3a47defacdc466aa7128ba701f7ee2fbeff26e/native). Keep the original `LEGOStarWarsSagaData` beside the Steam app and choose a destination folder. The output folder contains the signed copy and its separate data. Keep Steam open for the publisher’s ownership check.
 
 ### Half-Life native staging
 
@@ -27,7 +27,7 @@ Run `./xash3d -game valve` from the generated `Half-Life Native` directory. The 
 ## Play
 
 1. Install the original Mac game. For a Steam edition, keep Steam open and signed in.
-2. Open **Mac32 Game Launcher**, click **Choose Game…** or drop the game's `.app` from Finder.
+2. Open **Mac32 Game Launcher**. Click **Choose Game…**, drop the game's `.app` from Finder, or select a Mac bundle in **Installed Steam Games…**. The Steam picker reads the default library and additional libraries Steam lists in `libraryfolders.vdf`.
 3. The launcher identifies the Mac edition and loads a verified profile when available. Review any optional settings and click **Play**. Keep the original installation layout, including adjacent game data.
 
 **Supported Games…** lists the exact Mac editions and their playtest status. Use **Request Another Game…** from that list for a missing title. An unsupported build is shown in red, with **Create GitHub Issue…** to start a draft with the detected bundle ID, version, architecture and executable hash when available. The launcher doesn’t include your local path or send the report for you.
@@ -64,7 +64,7 @@ From this repository:
 bash build.sh
 ```
 
-The script pins mac32, LLVM and the shared patches from DiRT 3 v0.5.2, then applies the compatibility runtime patches in `patches/series`. It runs mac32's self-test and builds and verifies the signed local `.app` under `build/`. To reuse a clean LLVM 17.0.6 checkout with the mac32 build dependencies, set `MAC32_LLVM_SOURCE` to its path.
+The script pins mac32, LLVM and the shared patches from DiRT 3 v0.5.2, then applies the compatibility runtime patches in `patches/series`. It builds the 32-bit Ports loader at the profile catalog's `Legosaga/loader-revision`, runs mac32's self-test, and verifies the signed local `.app` under `build/`. Set `MAC32_LLVM_SOURCE` to reuse a clean LLVM 17.0.6 checkout, or `MAC32_LEGO_SOURCE` to reuse a 32-bit Ports Git checkout that contains the pinned commit.
 
 The mac32 runtime retains its upstream GPL-3.0-or-later license; its source, patch references and third-party notices are available from the pinned build inputs. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
 
@@ -76,6 +76,7 @@ After building, compile the smoke runner and pass any installed supported bundle
 
 ```sh
 bash build.sh --smoke
+build/smoke --steam-library
 build/smoke "/absolute/path/to/Grid 2.app"
 build/smoke --grid-editions "/Applications/GRID.app" "/Applications/GRID™ 2.app"
 build/smoke --dirt3-settings "/absolute/path/to/DiRT 3 Complete Edition.app" "/absolute/path/to/Preferences Data"

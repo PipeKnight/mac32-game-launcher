@@ -105,34 +105,36 @@ final class LauncherModel {
 
     func prepareRosettaCopy() {
         guard !busy, let identity, let preparation = identity.edition?.preparation else { return }
+        if preparation.inputKind == .compatibilityLoader {
+            choosePreparationDestination(preparation, identity: identity, input: nil)
+            return
+        }
         let input = NSOpenPanel()
         input.title = preparation.inputTitle
-        switch preparation.inputKind {
-        case .unity:
-            input.prompt = "Choose Unity"
-            input.allowedContentTypes = [.applicationBundle, .diskImage]
-        case .compatibilityLoader:
-            input.prompt = "Choose Loader"
-            input.allowedContentTypes = [.data]
-        }
+        input.prompt = "Choose Unity"
+        input.allowedContentTypes = [.applicationBundle, .diskImage]
         input.begin { response in
             input.orderOut(nil)
             guard response == .OK, let source = input.url else { return }
-            let destination = NSOpenPanel()
-            destination.title = "Choose a folder for the separate game copy"
-            destination.prompt = "Prepare Copy"
-            destination.canChooseFiles = false
-            destination.canChooseDirectories = true
-            destination.canCreateDirectories = true
-            destination.begin { response in
-                destination.orderOut(nil)
-                guard response == .OK, let folder = destination.url else { return }
-                self.prepare(preparation, identity: identity, input: source, destination: folder)
-            }
+            self.choosePreparationDestination(preparation, identity: identity, input: source)
         }
     }
 
-    private func prepare(_ preparation: GamePreparation, identity: GameIdentity, input: URL, destination: URL) {
+    private func choosePreparationDestination(_ preparation: GamePreparation, identity: GameIdentity, input: URL?) {
+        let destination = NSOpenPanel()
+        destination.title = "Choose a folder for the separate game copy"
+        destination.prompt = "Prepare Copy"
+        destination.canChooseFiles = false
+        destination.canChooseDirectories = true
+        destination.canCreateDirectories = true
+        destination.begin { response in
+            destination.orderOut(nil)
+            guard response == .OK, let folder = destination.url else { return }
+            self.prepare(preparation, identity: identity, input: input, destination: folder)
+        }
+    }
+
+    private func prepare(_ preparation: GamePreparation, identity: GameIdentity, input: URL?, destination: URL) {
         guard !busy, self.identity?.app == identity.app else { return }
         let resources = Bundle.main.bundleURL.appending(path: "Contents/Resources")
         let log = logs.appending(path: "\(preparation.resourceDirectory)-\(UUID().uuidString)/preparation.log")
@@ -203,6 +205,7 @@ private struct LauncherView: View {
     @Bindable var model: LauncherModel
     @State private var dropHighlighted = false
     @State private var showingSupportedGames = false
+    @State private var showingSteamGames = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -233,14 +236,20 @@ private struct LauncherView: View {
         .sheet(isPresented: $showingSupportedGames) {
             SupportedGamesView()
         }
+        .sheet(isPresented: $showingSteamGames) {
+            SteamGamesView(select: model.inspect)
+        }
     }
 
     private var dropZone: some View {
         VStack(spacing: 10) {
             Label("Drop a Mac game here", systemImage: "arrow.down.app")
                 .font(.headline)
-            Button("Choose Game…", action: model.chooseGame)
-                .disabled(model.busy)
+            HStack {
+                Button("Choose Game…", action: model.chooseGame)
+                Button("Installed Steam Games…") { showingSteamGames = true }
+            }
+            .disabled(model.busy)
         }
         .frame(maxWidth: .infinity)
         .padding(18)
@@ -329,7 +338,7 @@ private struct LauncherView: View {
                         .buttonStyle(.borderedProminent)
                 } else {
                     Link(preparation.inputKind == .unity ? "Download Unity from Unity Technologies" :
-                         "32-bit Ports build instructions", destination: preparation.download)
+                         "About the 32-bit Ports loader", destination: preparation.download)
                     Spacer()
                     Button(preparation.inputKind == .unity ? "Prepare Rosetta Copy…" : "Prepare Copy…",
                            action: model.prepareRosettaCopy)
@@ -337,6 +346,48 @@ private struct LauncherView: View {
                         .disabled(model.busy)
                 }
             }
+        }
+    }
+}
+
+private struct SteamGamesView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var games: [SteamLibrary.Game]?
+    let select: (URL) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Installed Steam Games").font(.title2.bold())
+            if let games {
+                if games.isEmpty {
+                    Text("No Mac app bundles were found in the Steam libraries.").foregroundStyle(.secondary)
+                } else {
+                    List(games) { game in
+                        Button {
+                            dismiss()
+                            select(game.app)
+                        } label: {
+                            HStack {
+                                Text(game.name)
+                                Spacer()
+                                Text("Steam \(game.appID) · \(game.app.lastPathComponent)")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .frame(minHeight: 240)
+                }
+            } else {
+                ProgressView("Reading Steam libraries…")
+            }
+            Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+        }
+        .padding(24)
+        .frame(minWidth: 560, minHeight: 380)
+        .task {
+            games = await Task.detached(priority: .userInitiated) { SteamLibrary.installedMacGames() }.value
         }
     }
 }

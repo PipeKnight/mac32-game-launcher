@@ -174,10 +174,21 @@ struct PreparedGame: Sendable {
 }
 
 extension GamePreparation {
-    func prepare(selection: GameIdentity, input: URL, destination: URL, resources: URL, log: URL) throws -> URL {
+    func prepare(selection: GameIdentity, input: URL?, destination: URL, resources: URL, log: URL) throws -> URL {
         let identity = try GameIdentity.read(selection.app)
         guard identity.edition?.preparation == self, identity.sha256 == selection.sha256 else {
             throw LauncherError("The selected game changed. Choose it again.")
+        }
+        let source: URL
+        switch inputKind {
+        case .unity:
+            guard let input else { throw LauncherError("Choose the matching Unity installer or player.") }
+            source = input
+        case .compatibilityLoader:
+            source = resources.deletingLastPathComponent().appending(path: "Helpers/game_loader")
+            guard FileManager.default.isExecutableFile(atPath: source.path) else {
+                throw LauncherError("The 32-bit Ports loader is missing from this copy of the launcher.")
+            }
         }
         let output = destination.appending(path: copyName, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true,
@@ -188,7 +199,7 @@ extension GamePreparation {
         let script = resources.appending(path: "\(resourceDirectory)/patch.sh")
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
-        process.arguments = [script.path, identity.app.path, input.path, destination.path]
+        process.arguments = [script.path, identity.app.path, source.path, destination.path]
         process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
         process.standardOutput = logFile
         process.standardError = logFile

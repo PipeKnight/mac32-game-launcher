@@ -27,7 +27,7 @@ if [[ "${1:-}" == "--smoke" ]]; then
     mkdir -p "$project/build"
     xcrun swiftc -swift-version 6 -target arm64-apple-macos15.0 -o "$project/build/smoke" \
         "$project/tests/Smoke.swift" "$project/launcher/GameProfile.swift" "$project/launcher/GameLaunch.swift" \
-        "$project/launcher/RuntimePayload.swift" \
+        "$project/launcher/RuntimePayload.swift" "$project/launcher/SteamLibrary.swift" \
         "${profiles[@]}" "${swift_grid_sites[@]}"
     exit 0
 fi
@@ -80,6 +80,26 @@ make -C "$runtime" -j"$jobs" CC="/usr/bin/clang -isysroot \"$sdk\"" mac32
 make -C "$runtime" -j"$jobs" app
 "$runtime/bin/mac32" selftest
 
+lego_revision="$(cat "$scratch/profiles/Legosaga/loader-revision")"
+lego_source="${MAC32_LEGO_SOURCE:-$scratch/lego-source}"
+if [[ -z "${MAC32_LEGO_SOURCE:-}" ]]; then
+    git init --quiet "$lego_source"
+    git -C "$lego_source" fetch --quiet --depth 1 \
+        https://github.com/Yash-Singh1/32-bit-ports.git "$lego_revision"
+fi
+if [[ "$(git -C "$lego_source" rev-parse --verify "$lego_revision^{commit}")" != "$lego_revision" ]]; then
+    printf 'Expected 32-bit Ports at commit %s.\n' "$lego_revision" >&2
+    exit 1
+fi
+lego_build="$scratch/lego-build"
+mkdir "$lego_build"
+git -C "$lego_source" archive "$lego_revision" native | tar -xf - -C "$lego_build"
+make -C "$lego_build/native" -j"$jobs" build/game_loader
+lego_loader="$lego_build/native/build/game_loader"
+/usr/bin/lipo "$lego_loader" -verify_arch x86_64
+codesign --verify --strict "$lego_loader"
+printf '32-bit Ports loader: %s\n' "$lego_revision"
+
 mkdir -p "$project/build"
 output="$(mktemp -d "$project/build/launcher.XXXXXX")"
 app="$output/Mac32 Game Launcher.app"
@@ -90,6 +110,7 @@ cp "$project/launcher/Info.plist" "$app/Contents/Info.plist"
 cp "$runtime/Mac32.app/Contents/Info.plist" "$helper/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Delete :CFBundleDocumentTypes' "$helper/Contents/Info.plist"
 cp "$runtime/Mac32.app/Contents/MacOS/mac32" "$helper/Contents/MacOS/"
+cp "$lego_loader" "$app/Contents/Helpers/game_loader"
 for name in libmac32rt libmac32cxx libmac32cxx2 libmac32ios; do
     cp "$runtime/Mac32.app/Contents/MacOS/guest/$name.dylib" "$helper/Contents/MacOS/guest/"
 done
