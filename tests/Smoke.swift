@@ -233,8 +233,18 @@ enum Smoke {
         let settingsFile = directory.appending(path: "Preferences Data")
         let size = CGSize(width: 1512, height: 982)
         let missing = Dirt3Profile.settings(screenSize: size, settingsDirectory: directory)
-        try expect(missing.first(where: { $0.id == "recommended" })?.unavailableReason != nil,
-                   "missing DiRT 3 preferences disable the preset")
+        guard let cleanPreset = missing.first(where: { $0.id == "recommended" }),
+              cleanPreset.unavailableReason == nil,
+              let creation = try cleanPreset.apply(directory) else {
+            throw LauncherError("Smoke check failed: DiRT 3 preset must create preferences on a clean profile")
+        }
+        let fresh = try XMLDocument(contentsOf: settingsFile)
+        let startupRule = try fresh.nodes(forXPath: "//value[@name='SeenSpecificationAlertUUIDSettingsClass1GB']")
+        try expect(startupRule.count == 1 && startupRule.first?.stringValue == "1",
+                   "the clean DiRT 3 profile keeps its explicit preset through startup auto-detection")
+        try expect(creation.original == nil, "the clean DiRT 3 profile has no previous settings")
+        try SettingsChange.restore([creation])
+        try expect(!files.fileExists(atPath: settingsFile.path), "DiRT 3 rollback removes newly created preferences")
 
         let xml = try XMLDocument(contentsOf: source, options: [.nodeLoadExternalEntitiesNever, .nodePreserveAll])
         let settingsPath = "//key[@name='DiRT 3 Complete Edition']/key[@name='Setup']/value"
@@ -286,7 +296,8 @@ enum Smoke {
                    "Play passes the exact storefront and selected option variables")
 
         let updated = try XMLDocument(contentsOf: settingsFile)
-        let expected = ["ScreenW": "1512", "ScreenH": "982", "FullScreen": "0", "vehicles": "medium", "shadows": "low"]
+        let expected = ["ScreenW": "1512", "ScreenH": "982", "FullScreen": "0", "vehicles": "medium", "shadows": "low",
+                        "skidmarks": "off", "SeenSpecificationAlertUUIDSettingsClass1GB": "1"]
         for (name, value) in expected {
             let entries = try updated.nodes(forXPath: "\(settingsPath)[@name='\(name)']")
             try expect(entries.count == 1 && entries.first?.stringValue == value, "DiRT 3 preference \(name)")
@@ -299,7 +310,7 @@ enum Smoke {
         try expect(language == originalLanguage, "DiRT 3 language is retained")
         let repeated = try options.first(where: { $0.id == "recommended" })?.apply(directory)
         try expect(repeated == nil, "reapplying the DiRT 3 preset needs no write")
-        print("Matched DiRT 3 Steam 321040 (92701.18470.3); Play options and launch-failure rollback passed.")
+        print("Matched DiRT 3 Steam 321040 (92701.18470.3); clean profile, Play options and launch-failure rollback passed.")
         print("Preset: 1512 × 982 windowed; shadows Low; Distant Vehicles Medium; MSAA off.")
     }
 
