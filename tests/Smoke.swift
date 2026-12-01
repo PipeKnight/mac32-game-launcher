@@ -15,6 +15,13 @@ enum Smoke {
     static func run() throws {
         let args = Array(CommandLine.arguments.dropFirst())
         switch args.first {
+        case "--dirt3-settings" where args.count == 3:
+            let identity = try GameIdentity.read(URL(fileURLWithPath: args[1]))
+            let profile = try identity.match()
+            try expect(profile.steamID == "321040" && profile.build == "92701.18470.3", "DiRT 3 Steam Mac profile")
+            try expect(profile.environment["MAC32_DIRT3_WINDOW_MODE"] == "fullscreen",
+                       "DiRT 3 starts fullscreen unless the window switch or preset is selected")
+            try checkDirt3Settings(identity, profile: profile, source: URL(fileURLWithPath: args[2]))
         case "--grid-editions" where args.count == 3 || args.count == 4:
             let editions = ["GRID · Extracted-data edition", "GRID · Retail disk-image edition"]
             for (index, pair) in zip(args.dropFirst(1).prefix(2), editions).enumerated() {
@@ -216,6 +223,84 @@ enum Smoke {
 
     static func expect(_ condition: Bool, _ description: String) throws {
         guard condition else { throw LauncherError("Smoke check failed: \(description)") }
+    }
+
+    static func checkDirt3Settings(_ identity: GameIdentity, profile: GameProfile, source: URL) throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appending(path: "mac32-dirt3-smoke-\(UUID().uuidString)")
+        try files.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: directory) }
+        let settingsFile = directory.appending(path: "Preferences Data")
+        let size = CGSize(width: 1512, height: 982)
+        let missing = Dirt3Profile.settings(screenSize: size, settingsDirectory: directory)
+        try expect(missing.first(where: { $0.id == "recommended" })?.unavailableReason != nil,
+                   "missing DiRT 3 preferences disable the preset")
+
+        let xml = try XMLDocument(contentsOf: source, options: [.nodeLoadExternalEntitiesNever, .nodePreserveAll])
+        let settingsPath = "//key[@name='DiRT 3 Complete Edition']/key[@name='Setup']/value"
+        let originalValues = ["ScreenW": "1280", "ScreenH": "720", "FullScreen": "1", "vehicles": "low", "shadows": "high"]
+        for (name, value) in originalValues {
+            try xml.nodes(forXPath: "\(settingsPath)[@name='\(name)']").first?.stringValue = value
+        }
+        let original = xml.xmlData(options: [.nodePreserveAll])
+        try original.write(to: settingsFile)
+
+        let options = Dirt3Profile.settings(screenSize: size, settingsDirectory: directory)
+        let offered = GameProfileCatalog.settings(for: profile, screenSize: size)
+        try expect(options.map(\.label) == offered.map(\.label) && options.filter(\.selectedByDefault).map(\.id) == ["skip-videos"],
+                   "catalog supplies the four DiRT 3 controls with only video skip initially checked")
+        let wrongSize = Dirt3Profile.settings(screenSize: CGSize(width: 1280, height: 720), settingsDirectory: directory)
+        try expect(wrongSize.first(where: { $0.id == "recommended" })?.unavailableReason != nil,
+                   "the Retina preset is disabled at a different desktop size")
+
+        let log = directory.appending(path: "session.log")
+        try Data().write(to: log)
+        let missingHelper = PreparedGame(executable: directory.appending(path: "missing-helper"),
+                                         app: identity.app, profile: profile, log: log)
+        do {
+            _ = try missingHelper.start(settings: options) { _ in }
+            throw LauncherError("Smoke check failed: missing DiRT 3 helper launched")
+        } catch let error as CocoaError {
+            try expect(error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile,
+                       "the failure was the missing helper")
+        }
+        let backup = directory.appending(path: "dirt3-preferences.before.xml")
+        let restored = try Data(contentsOf: settingsFile)
+        let savedBackup = try Data(contentsOf: backup)
+        try expect(restored == original && savedBackup == original, "DiRT 3 launch failure rolls back byte for byte")
+        try files.removeItem(at: backup)
+
+        let helper = directory.appending(path: "environment-probe")
+        try Data("""
+            #!/bin/sh
+            printf 'DiRT 3 launch environment: %s %s %s %s %s %s\\n' \\
+                "$SteamAppId" "$SteamGameId" "$MAC32_DIRT3_DIRECT" "$MAC32_DIRT3_SKIP_STARTUP_VIDEOS" \\
+                "$MAC32_DIRT3_WINDOW_MODE" "$MAC32_DIRT3_ADAPTIVE_TRIGGERS"
+            """.utf8).write(to: helper)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let game = PreparedGame(executable: helper, app: identity.app, profile: profile, log: log)
+        let process = try game.start(settings: options) { _ in }
+        process.waitUntilExit()
+        let result = try String(contentsOf: log, encoding: .utf8)
+        try expect(process.terminationStatus == 0 && result.contains("DiRT 3 launch environment: 321040 321040 1 1 windowed 1"),
+                   "Play passes the exact storefront and selected option variables")
+
+        let updated = try XMLDocument(contentsOf: settingsFile)
+        let expected = ["ScreenW": "1512", "ScreenH": "982", "FullScreen": "0", "vehicles": "medium", "shadows": "low"]
+        for (name, value) in expected {
+            let entries = try updated.nodes(forXPath: "\(settingsPath)[@name='\(name)']")
+            try expect(entries.count == 1 && entries.first?.stringValue == value, "DiRT 3 preference \(name)")
+        }
+        let aa = try updated.nodes(forXPath: "//value[@name='FSAALevel']")
+        try expect(aa.count == 1 && aa.first?.stringValue == "0", "the DiRT 3 Retina preset uses MSAA off")
+        let languagePath = "\(settingsPath)[@name='Language']"
+        let language = try updated.nodes(forXPath: languagePath).first?.stringValue
+        let originalLanguage = try xml.nodes(forXPath: languagePath).first?.stringValue
+        try expect(language == originalLanguage, "DiRT 3 language is retained")
+        let repeated = try options.first(where: { $0.id == "recommended" })?.apply(directory)
+        try expect(repeated == nil, "reapplying the DiRT 3 preset needs no write")
+        print("Matched DiRT 3 Steam 321040 (92701.18470.3); Play options and launch-failure rollback passed.")
+        print("Preset: 1512 × 982 windowed; shadows Low; Distant Vehicles Medium; MSAA off.")
     }
 
     static func checkRecommendedGridSettings() throws {

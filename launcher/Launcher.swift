@@ -88,7 +88,9 @@ final class LauncherModel {
                     Result { try identity.match() }
                 }.value
                 switch match {
-                case .success(let profile): self.profile = profile
+                case .success(let profile):
+                    self.profile = profile
+                    selectedSettings = Set(settings.filter { $0.selectedByDefault && $0.unavailableReason == nil }.map(\.id))
                 case .failure(let error): unsupported = error.localizedDescription
                 }
             case .failure(let error):

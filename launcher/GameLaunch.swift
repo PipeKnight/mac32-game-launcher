@@ -4,7 +4,19 @@ struct GameSetting: Identifiable {
     let id: String
     let label: String
     let unavailableReason: String?
+    let selectedByDefault: Bool
+    let environment: [String: String]
     let apply: (URL) throws -> SettingsChange?
+
+    init(id: String, label: String, unavailableReason: String? = nil, selectedByDefault: Bool = false,
+         environment: [String: String] = [:], apply: @escaping (URL) throws -> SettingsChange? = { _ in nil }) {
+        self.id = id
+        self.label = label
+        self.unavailableReason = unavailableReason
+        self.selectedByDefault = selectedByDefault
+        self.environment = environment
+        self.apply = apply
+    }
 }
 
 struct SettingsChange {
@@ -109,6 +121,9 @@ struct PreparedGame: Sendable {
         process.arguments = ["-v"] + libraries + [app.path]
         var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("MAC32_") }
         environment.merge(profile.environment, uniquingKeysWith: { _, profile in profile })
+        for setting in settings {
+            environment.merge(setting.environment, uniquingKeysWith: { _, selected in selected })
+        }
         environment["SteamAppId"] = profile.steamID
         environment["SteamGameId"] = profile.steamID
         process.environment = environment
