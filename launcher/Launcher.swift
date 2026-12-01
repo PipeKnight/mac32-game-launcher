@@ -227,7 +227,9 @@ private struct LauncherView: View {
                 }
             }
             HStack {
-                Text("Keep Steam open and signed in.").foregroundStyle(.secondary)
+                if profile.steamID != nil {
+                    Text("Keep Steam open and signed in.").foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button("Play", action: model.play)
                     .buttonStyle(.borderedProminent)

@@ -5,7 +5,7 @@ import MachO
 
 struct GameProfile: Equatable, Sendable {
     let name: String
-    let steamID: String
+    let steamID: String?
     let bundleID: String
     let version: String
     let build: String
@@ -16,9 +16,11 @@ struct GameProfile: Equatable, Sendable {
     let environment: [String: String]
     let playtest: String
     let recommendedSettings: String
+    var freshHelper = false
 
-    var helperID: String { "org.pipeknight.macgamecompat.steam\(steamID)" }
-    var editionLabel: String { "Steam \(steamID) · Mac build \(build)" }
+    var sessionPrefix: String { steamID ?? bundleID }
+    var helperID: String { "org.pipeknight.macgamecompat.\(steamID.map { "steam\($0)" } ?? "standalone.\(bundleID)")" }
+    var editionLabel: String { "\(steamID.map { "Steam \($0)" } ?? "Standalone") · Mac build \(build)" }
 }
 
 struct LauncherError: LocalizedError {
@@ -89,7 +91,7 @@ struct GameIdentity: Sendable {
         return binary
     }
 
-    private static func architectures(of binary: URL) -> [String] {
+    static func architectures(of binary: URL) -> [String] {
         let types = CFBundleCopyExecutableArchitecturesForURL(binary as CFURL) as? [NSNumber] ?? []
         return types.map { type in
             switch type.int32Value {

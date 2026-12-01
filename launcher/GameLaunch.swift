@@ -9,7 +9,7 @@ struct GameSetting: Identifiable {
 
 struct SettingsChange {
     let file: URL
-    let original: Data
+    let original: Data?
     let updated: Data
 
     static func restore(_ changes: [Self]) throws {
@@ -17,7 +17,13 @@ struct SettingsChange {
         for change in changes.reversed() {
             // Leave changes written independently after the launcher's write.
             guard (try? Data(contentsOf: change.file)) == change.updated else { continue }
-            do { try change.original.write(to: change.file, options: .atomic) }
+            do {
+                if let original = change.original {
+                    try original.write(to: change.file, options: .atomic)
+                } else {
+                    try FileManager.default.removeItem(at: change.file)
+                }
+            }
             catch { failure = error }
         }
         if let failure {
@@ -40,12 +46,12 @@ struct PreparedGame: Sendable {
         guard try identity.match() == profile else {
             throw LauncherError("The selected game changed. Choose it again.")
         }
-        let session = logs.appending(path: "\(profile.steamID)-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let session = logs.appending(path: "\(profile.sessionPrefix)-\(UUID().uuidString)", directoryHint: .isDirectory)
         let files = FileManager.default
         try files.createDirectory(at: session, withIntermediateDirectories: true,
                                   attributes: [.posixPermissions: 0o700])
         let log = session.appending(path: "session.log")
-        let output = try FileHandle(forWritingTo: log, creatingWith: "Game: \(profile.name) (Steam \(profile.steamID))\n")
+        let output = try FileHandle(forWritingTo: log, creatingWith: "Game: \(profile.name) (\(profile.editionLabel))\n")
         defer { try? output.close() }
 
         let helper = session.appending(path: "Mac32.app", directoryHint: .isDirectory)
@@ -55,7 +61,7 @@ struct PreparedGame: Sendable {
                 as? [String: Any] else {
             throw LauncherError("The bundled mac32 helper has an invalid Info.plist.")
         }
-        info["CFBundleIdentifier"] = freshPreferences
+        info["CFBundleIdentifier"] = (freshPreferences || profile.freshHelper)
             ? "\(profile.helperID).test\(UUID().uuidString)"
             : profile.helperID
         info["CFBundleName"] = profile.name
@@ -130,6 +136,9 @@ struct PreparedGame: Sendable {
         let backupDirectory = log.deletingLastPathComponent()
         var changes: [SettingsChange] = []
         do {
+            if let change = try GameProfileCatalog.prepareLaunch(for: profile, backupDirectory: backupDirectory) {
+                changes.append(change)
+            }
             for setting in settings {
                 if let reason = setting.unavailableReason { throw LauncherError(reason) }
                 if let change = try setting.apply(backupDirectory) {

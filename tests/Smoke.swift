@@ -15,13 +15,24 @@ enum Smoke {
     static func run() throws {
         let args = Array(CommandLine.arguments.dropFirst())
         switch args.first {
-        case "--grid-editions" where args.count == 3:
+        case "--grid-editions" where args.count == 3 || args.count == 4:
             let editions = ["GRID · Extracted-data edition", "GRID · Retail disk-image edition"]
-            for (path, expected) in zip(args.dropFirst(), editions) {
+            for (index, pair) in zip(args.dropFirst(1).prefix(2), editions).enumerated() {
+                let (path, expected) = pair
                 let identity = try GameIdentity.read(URL(fileURLWithPath: path))
                 try expect(identity.edition?.name == expected, "original GRID edition is identified")
                 try expect(identity.build == "32756", "original GRID build tag is shown")
-                try expect((try? identity.match()) == nil, "original GRID does not receive a Steam profile")
+                if index == 0 {
+                    let profile = try identity.match()
+                    try expect(profile.steamID == nil && profile.freshHelper, "extracted GRID uses a fresh standalone helper")
+                    try expect(profile.environment == ["MAC32_NATIVE_CARBON_QUEUE": "1",
+                                                       "MAC32_GRID_COMPAT_INPUT": "1",
+                                                       "MAC32_KEEP_SYSTEM_CURSOR": "1"],
+                               "extracted GRID receives the qualified runtime settings")
+                    if args.count == 4 { try checkGridHelper(identity, profile: profile, launcher: args[3]) }
+                } else {
+                    try expect((try? identity.match()) == nil, "retail GRID stays unsupported")
+                }
                 let draft = GameIdentity.issueURL(for: identity)
                 let body = URLComponents(url: draft, resolvingAgainstBaseURL: false)?.queryItems?
                     .first(where: { $0.name == "body" })?.value ?? ""
@@ -29,6 +40,8 @@ enum Smoke {
                            "issue includes the detected edition without the local path")
                 print("\(expected) (\(identity.build), \(identity.architectureLabel))")
             }
+            try checkOriginalGridStartupSettings()
+            print("Extracted GRID matched; retail GRID rejected; startup preferences and rollback passed.")
         case "--reject" where args.count > 1:
             for path in args.dropFirst() {
                 let identity = try GameIdentity.read(URL(fileURLWithPath: path))
@@ -81,7 +94,7 @@ enum Smoke {
                 let fingerprintRequired = profile.requiredSHA256 != nil
                 try expect(((try? differentFingerprint.match()) == nil) == fingerprintRequired,
                            "fingerprints are required only for profiles with executable-specific patches")
-                print("Matched \(profile.name) (\(profile.steamID))")
+                print("Matched \(profile.name) (\(profile.editionLabel))")
             }
             print("Smoke checks passed.")
         }
@@ -95,6 +108,67 @@ enum Smoke {
             edition: identity.edition
         )
         return (try? differentBuild.match()) == nil
+    }
+
+    static func checkGridHelper(_ identity: GameIdentity, profile: GameProfile, launcher: String) throws {
+        let contents = URL(fileURLWithPath: launcher).appending(path: "Contents")
+        let logs = FileManager.default.temporaryDirectory
+            .appending(path: "mac32-grid-helper-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: logs) }
+        let identifiers = try (1...2).map { _ in
+            let game = try PreparedGame.prepare(
+                identity, profile: profile, runtime: contents.appending(path: "Helpers/Mac32.app"),
+                entitlements: contents.appending(path: "Resources/runtime.entitlements"), logs: logs
+            )
+            let plist = game.executable.deletingLastPathComponent().deletingLastPathComponent()
+                .appending(path: "Info.plist")
+            return (try PropertyListSerialization.propertyList(from: Data(contentsOf: plist), format: nil)
+                    as? [String: Any])?["CFBundleIdentifier"] as? String
+        }
+        try expect(identifiers.allSatisfy { $0?.hasPrefix("\(profile.helperID).test") == true }
+                   && identifiers[0] != identifiers[1], "the production path signs a fresh GRID helper every run")
+        print("Two production GRID helpers passed strict code-signature verification with distinct bundle IDs.")
+    }
+
+    static func checkOriginalGridStartupSettings() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "mac32-original-grid-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let settings = directory.appending(path: "Profile")
+        let file = settings.appending(path: "Preferences Data")
+        let seed = try OriginalGridSettings.disableStartupUpdate(in: settings, backupDirectory: directory)
+        try expect(seed != nil && seed?.original == nil, "a missing test profile is seeded")
+        let startup = "/registry/key[@name='HKEY_CURRENT_USER']/key[@name='Software']"
+            + "/key[@name='Original Developer']/key[@name='GRID']/key[@name='Setup']"
+        let entries = try XMLDocument(contentsOf: file).nodes(forXPath: "\(startup)/value[@name='SUCheckAtStartup']")
+        try expect(entries.count == 1 && entries.first?.stringValue == "0", "seed sets the game’s updater key")
+        try SettingsChange.restore([seed].compactMap { $0 })
+        try expect(!FileManager.default.fileExists(atPath: file.path), "failed launch rolls back a new file")
+        let original = Data("""
+            <registry><key name="HKEY_CURRENT_USER"><key name="Software"><key name="Original Developer">
+            <key name="GRID"><key name="Setup">
+              <value name="SUCheckAtStartup" type="integer">1</value>
+              <value name="UseSparkle" type="integer">1</value>
+              <value name="ScreenW" type="integer">1280</value>
+            </key></key></key></key></key></registry>
+            """.utf8)
+        try original.write(to: file)
+        guard let change = try OriginalGridSettings.disableStartupUpdate(in: settings, backupDirectory: directory) else {
+            throw LauncherError("Smoke check failed: original GRID startup preparation did not change preferences")
+        }
+        let backup = try Data(contentsOf: directory.appending(path: "grid-preferences.before.xml"))
+        try expect(backup == original, "the existing GRID preferences are backed up byte for byte")
+        let updated = try XMLDocument(contentsOf: file)
+        for (name, value) in ["SUCheckAtStartup": "0", "UseSparkle": "1", "ScreenW": "1280"] {
+            let entries = try updated.nodes(forXPath: "\(startup)/value[@name='\(name)']")
+            try expect(entries.count == 1 && entries.first?.stringValue == value, "original GRID preference \(name)")
+        }
+        let repeated = try OriginalGridSettings.disableStartupUpdate(in: settings, backupDirectory: directory)
+        try expect(repeated == nil, "startup preparation needs no write once the updater is off")
+        try SettingsChange.restore([change])
+        let restored = try Data(contentsOf: file)
+        try expect(restored == original, "failed launch rolls back existing preferences")
     }
 
     static func checkSettings() throws {

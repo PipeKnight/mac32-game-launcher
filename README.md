@@ -1,27 +1,29 @@
 # Mac32 Game Launcher
 
-A native Apple silicon launcher for selected 32-bit Intel Mac games. It starts the original Mac installation in mac32 under Rosetta and uses the game's own Steam integration.
+A native Apple silicon launcher for selected 32-bit Intel Mac games. It starts the original Mac installation in mac32 under Rosetta and uses the game's original Steam integration where applicable.
 
 ## Play
 
-1. Sign in to Steam and install the original Mac game.
+1. Install the original Mac game. For a Steam edition, keep Steam open and signed in.
 2. Open **Mac32 Game Launcher**, click **Choose Game…** or drop the game's `.app` from Finder.
 3. The launcher identifies the Mac edition and loads a verified profile when available. Review any optional settings and click **Play**. Keep the original installation layout, including adjacent game data.
 
 **Supported Games…** lists the exact Mac editions and their playtest status. Use **Request Another Game…** from that list for a missing title. An unsupported build is shown in red, with **Create GitHub Issue…** to start a draft with the detected bundle ID, version, architecture and executable hash when available. The launcher doesn’t include your local path or send the report for you.
 
-| Steam edition | Mac build | Playtest on Apple M4, macOS 15.7.7 |
+| Mac edition | Mac build | Playtest on Apple M4, macOS 15.7.7 |
 | --- | --- | --- |
+| GRID (extracted data, standalone) | `1.0 (32756)` | Finished **Okutama Sprint Circuit**, reloaded a `01:38.13` personal best and verified digital game audio. |
 | GRID 2 (`44350`) | `1.0 (60249.16319)` | Finished an offline event, quit from the menu and reloaded the Steam profile. |
 | Borderlands: The Pre-Sequel (`261640`) | `1.0.7 (133511)` | Played **Welcome to Helios**, used **Save and Quit**, and reloaded the mission checkpoint. |
 | Colin McRae Rally (`287340`) | Unity `4.3.4f1` | Finished **Australia Stage 1** offline in a Ford Focus, 16th at `07:06.79`. After a normal quit, **Championship → Resume** restored the standings and time in a fresh process. |
 
-The launcher identifies the original GRID’s retail disk-image and extracted-data editions separately from Steam GRID 2, even when the `.app` has been renamed. Both show their edition and the reason they are not yet launchable from this app. GRID 2 and Colin currently retain executable fingerprint checks for their compatibility patches. Borderlands uses verified release metadata and checks that the original companion executable and Steam library both have i386 slices.
+The launcher identifies the original GRID’s retail disk-image and extracted-data editions separately from Steam GRID 2, even when the `.app` has been renamed. The extracted-data build opens Feral’s original options window. The retail edition still needs a verified DVD or online activation path. GRID, GRID 2 and Colin currently retain executable fingerprint checks for their compatibility patches. Borderlands uses verified release metadata and checks that the original companion executable and Steam library both have i386 slices.
 
 Offline smoke tests of the signed launch path reached GRID 2’s original intro and Borderlands’ title screen after the original **PLAY** button; their save results are from earlier compatibility playtests. Colin’s championship test used the launcher runtime and a disposable copy of the installation because the game saves inside its `.app`.
 
 ### Recommended settings and logs
 
+- **GRID (extracted data):** the launcher turns off GRID’s legacy startup update check. If it changes an existing file, the original is backed up as `grid-preferences.before.xml` beside the session log. Use the original Feral options window for graphics settings. If the game window stays behind the launcher, activate GRID from the Dock.
 - **GRID 2:** **Apply recommended settings** sets fullscreen `1512 × 982`, Low quality and 2× MSAA on the tested Retina desktop. It requires GRID 2 to have created its preferences. The launcher backs up `Preferences Data` as `grid2-preferences.before.xml` beside the session log. To undo the preset, close the game and restore that backup to `~/Library/Application Support/Feral Interactive/Grid 2/Preferences Data`.
 - GRID 2’s separate Cloth and Water switch disables tessellation in an existing graphics XML without changing its resolution or AA. It backs up the XML as `hardware_settings_config.before.xml`; restore it to `HardwareSettings/hardware_settings_config.xml` inside the GRID 2 settings directory. Both switches start off. You can also set Cloth and Water to **Low** in-game.
 - **Borderlands and Colin McRae Rally:** the game card gives tested starting points; the launcher leaves graphics settings to the game's own controls. Retina resolution and device-specific presets require separate tests per title.
@@ -51,6 +53,7 @@ After building, compile the smoke runner and pass any installed supported bundle
 ```sh
 bash build.sh --smoke
 build/smoke "/absolute/path/to/Grid 2.app"
+build/smoke --grid-editions "/Applications/GRID.app" "/Applications/GRID™ 2.app"
 ```
 
 The settings regression uses a temporary copy. With Steam running, `build/smoke --launch <game.app> <launcher.app> <logs-directory>` exercises the same signed helper and launch arguments as the GUI, with a fresh macOS helper identity; quit the game normally within two minutes.
