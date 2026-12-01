@@ -39,12 +39,6 @@ enum Smoke {
                     if args.count == 4 { try checkGridHelper(identity, profile: profile, launcher: args[3]) }
                 } else {
                     try expect((try? identity.match()) == nil, "retail GRID stays unsupported")
-                    let extracted = URL(fileURLWithPath: args[1]).resolvingSymlinksInPath()
-                    if extracted.deletingLastPathComponent().path == identity.app.deletingLastPathComponent().path {
-                        try expect(identity.verifiedEditionNearby()?.path == extracted.path,
-                                   "retail GRID offers the verified extracted edition installed alongside it")
-                        print("Verified GRID alternative found beside the retail edition.")
-                    }
                 }
                 let draft = GameIdentity.issueURL(for: identity)
                 let body = URLComponents(url: draft, resolvingAgainstBaseURL: false)?.queryItems?

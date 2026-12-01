@@ -146,22 +146,6 @@ struct GameIdentity: Sendable {
         return profile
     }
 
-    func verifiedEditionNearby() -> URL? {
-        guard GameProfileCatalog.supported.contains(where: { $0.bundleID == bundleID }),
-              let entries = try? FileManager.default.contentsOfDirectory(
-                  at: app.deletingLastPathComponent(), includingPropertiesForKeys: nil,
-                  options: [.skipsHiddenFiles]
-              ) else { return nil }
-        for candidate in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-            guard candidate.pathExtension.lowercased() == "app",
-                  let bundle = Bundle(url: candidate), bundle.bundleIdentifier == bundleID,
-                  let identity = try? Self.read(candidate), identity.app != app,
-                  identity.bundleID == bundleID, (try? identity.match()) != nil else { continue }
-            return identity.app
-        }
-        return nil
-    }
-
     var architectureLabel: String {
         architectures.isEmpty ? "No Mach-O slices detected" : architectures.joined(separator: ", ")
     }
