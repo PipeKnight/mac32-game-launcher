@@ -33,6 +33,10 @@ final class LauncherModel {
     var preparedCopy: URL?
     var selectedSettings: Set<String> = []
     var busy = false
+    var checkingForUpdates = false
+    var updateResult: LauncherUpdates.Result?
+    var updateError: String?
+    var showingUpdateResult = false
     var desktopSize: CGSize? = NSScreen.screens.first?.frame.size
     private var process: Process?
 
@@ -200,6 +204,27 @@ final class LauncherModel {
             NSWorkspace.shared.open(logs)
         }
     }
+
+    func checkForUpdates() {
+        guard !checkingForUpdates else { return }
+        checkingForUpdates = true
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try LauncherUpdates.check(currentVersion: version) }
+            }.value
+            switch result {
+            case .success(let update):
+                updateResult = update
+                updateError = nil
+            case .failure(let error):
+                updateResult = nil
+                updateError = error.localizedDescription
+            }
+            checkingForUpdates = false
+            showingUpdateResult = true
+        }
+    }
 }
 
 private struct LauncherView: View {
@@ -236,6 +261,9 @@ private struct LauncherView: View {
             HStack {
                 Button("Supported Games…") { showingSupportedGames = true }
                 Spacer()
+                Button(model.checkingForUpdates ? "Checking for Updates…" : "Check for Updates",
+                       action: model.checkForUpdates)
+                    .disabled(model.checkingForUpdates)
                 Button("Show Logs", action: model.showLogs)
             }
         }
@@ -248,6 +276,16 @@ private struct LauncherView: View {
         }
         .sheet(isPresented: $showingSteamGames) {
             SteamGamesView(select: model.inspect)
+        }
+        .alert("Launcher Updates", isPresented: $model.showingUpdateResult) {
+            if case .available(let release) = model.updateResult {
+                Button("Open Release") { NSWorkspace.shared.open(release.url) }
+                Button("Later", role: .cancel) {}
+            } else {
+                Button("OK", role: .cancel) {}
+            }
+        } message: {
+            Text(model.updateError ?? model.updateResult?.message ?? "")
         }
     }
 

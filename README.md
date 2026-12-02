@@ -66,6 +66,8 @@ resolution and aspect ratio. Borderlands keeps its original startup settings.
 
 Use **Show Logs** in the launcher. Each session is under `~/Library/Logs/Mac32 Game Launcher/`, with a game-specific helper identity and a `session.log`.
 
+**Check for Updates** uses your existing GitHub CLI sign-in to check the private repository for published stable versions. The launcher can open a newer release’s page; it does not install updates automatically.
+
 ## Build from source
 
 Use Apple silicon, macOS 15 or newer, Rosetta and Xcode with the macOS 26.2 SDK. The verified profile catalog is in the private [mac-game-compatibility](https://github.com/PipeKnight/mac-game-compatibility) repository. Keep a sibling checkout containing the commit in `profiles-revision`, or set `MAC32_COMPATIBILITY_SOURCE` to its path. The build reads only that commit’s `profiles/` sources; the installed app does not need the checkout or GitHub access.
