@@ -3,6 +3,10 @@ import CryptoKit
 import Foundation
 import MachO
 
+enum GameDisplayPolicy: String, Sendable {
+    case native, dirt3, grid, grid2, unity
+}
+
 struct GameProfile: Equatable, Sendable {
     let name: String
     let steamID: String?
@@ -17,6 +21,7 @@ struct GameProfile: Equatable, Sendable {
     let playtest: String
     let recommendedSettings: String
     var freshHelper = false
+    var displayPolicy: GameDisplayPolicy = .native
 
     var sessionPrefix: String { steamID ?? bundleID }
     var helperID: String { "org.pipeknight.macgamecompat.\(steamID.map { "steam\($0)" } ?? "standalone.\(bundleID)")" }

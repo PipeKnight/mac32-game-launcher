@@ -33,6 +33,7 @@ final class LauncherModel {
     var preparedCopy: URL?
     var selectedSettings: Set<String> = []
     var busy = false
+    var desktopSize: CGSize? = NSScreen.screens.first?.frame.size
     private var process: Process?
 
     private let logs = FileManager.default.homeDirectoryForCurrentUser
@@ -40,7 +41,7 @@ final class LauncherModel {
 
     var settings: [GameSetting] {
         guard let profile else { return [] }
-        return GameProfileCatalog.settings(for: profile, screenSize: NSScreen.main?.frame.size)
+        return GameProfileCatalog.settings(for: profile, screenSize: desktopSize)
     }
 
     func chooseGame() {
@@ -233,6 +234,9 @@ private struct LauncherView: View {
             }
         }
         .padding(24)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            model.desktopSize = NSScreen.screens.first?.frame.size
+        }
         .sheet(isPresented: $showingSupportedGames) {
             SupportedGamesView()
         }
