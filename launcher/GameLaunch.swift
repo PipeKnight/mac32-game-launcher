@@ -82,6 +82,7 @@ struct PreparedGame: Sendable {
             : profile.helperID
         info["CFBundleName"] = profile.name
         info["CFBundleDisplayName"] = profile.name
+        info["LSSupportsGameMode"] = true
         info.removeValue(forKey: "CFBundleDocumentTypes")
         let data = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
         try data.write(to: plist, options: .atomic)
