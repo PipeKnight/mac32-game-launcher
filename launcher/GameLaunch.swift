@@ -128,6 +128,7 @@ struct PreparedGame: Sendable {
         for setting in settings {
             environment.merge(setting.environment, uniquingKeysWith: { _, selected in selected })
         }
+        environment["MAC32_DISPLAY_MODE_POLICY"] = profile.displayPolicy.rawValue
         environment["SteamAppId"] = profile.steamID
         environment["SteamGameId"] = profile.steamID
         process.environment = environment

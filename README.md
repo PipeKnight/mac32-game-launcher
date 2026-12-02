@@ -46,11 +46,19 @@ Offline smoke tests of the signed launch path reached GRID 2’s original intro 
 
 ### Recommended settings and logs
 
+The mac32 profiles query the current display modes, including HiDPI modes.
+DiRT 3 also offers widescreen render sizes that fit the desktop. On startup,
+DiRT 3, GRID, GRID 2, Colin McRae Rally and Thomas Was Alone use the logical
+desktop size for a fresh profile or a nearby available size if the saved
+resolution is unavailable. Use the original graphics controls to change
+resolution and aspect ratio. Borderlands keeps its original startup settings.
+
+
 - **DiRT 3 Complete Edition:** **Skip startup videos** starts checked. The game defaults to fullscreen; **Run in a window** and **Enable Adaptive Triggers** are optional. **Apply recommended settings** uses a `1512 × 982` window, mostly Low detail, **Distant Vehicles = Medium** for cockpit steering-wheel animation, and MSAA off. It requires the tested desktop size and existing Feral preferences. The backup `dirt3-preferences.before.xml` is beside the session log; close the game before restoring it to `~/Library/Application Support/Feral Interactive/DiRT 3 Complete Edition/Preferences Data`.
 - **GRID (extracted data):** the launcher turns off GRID’s legacy startup update check. If it changes an existing file, the original is backed up as `grid-preferences.before.xml` beside the session log. Use the original Feral options window for graphics settings. If the game window stays behind the launcher, activate GRID from the Dock.
 - **GRID 2:** **Apply recommended settings** sets fullscreen `1512 × 982`, Low quality and 2× MSAA on the tested Retina desktop. It requires GRID 2 to have created its preferences. The launcher backs up `Preferences Data` as `grid2-preferences.before.xml` beside the session log. To undo the preset, close the game and restore that backup to `~/Library/Application Support/Feral Interactive/Grid 2/Preferences Data`.
 - GRID 2’s separate Cloth and Water switch disables tessellation in an existing graphics XML without changing its resolution or AA. It backs up the XML as `hardware_settings_config.before.xml`; restore it to `HardwareSettings/hardware_settings_config.xml` inside the GRID 2 settings directory. Both switches start off. You can also set Cloth and Water to **Low** in-game.
-- **Borderlands and Colin McRae Rally:** the game card gives tested starting points; the launcher leaves graphics settings to the game's own controls. Retina resolution and device-specific presets require separate tests per title.
+- **Borderlands and the Unity games:** use the original graphics controls. The game card lists tested settings for each edition.
 
 Use **Show Logs** in the launcher. Each session is under `~/Library/Logs/Mac32 Game Launcher/`, with a game-specific helper identity and a `session.log`.
 
@@ -64,7 +72,7 @@ From this repository:
 bash build.sh
 ```
 
-The script pins mac32, LLVM and the shared patches from DiRT 3 v0.5.2, then applies the compatibility runtime patches in `patches/series`. It builds the 32-bit Ports loader at the profile catalog's `Legosaga/loader-revision`, runs mac32's self-test, and verifies the signed local `.app` under `build/`. Set `MAC32_LLVM_SOURCE` to reuse a clean LLVM 17.0.6 checkout, or `MAC32_LEGO_SOURCE` to reuse a 32-bit Ports Git checkout that contains the pinned commit.
+The script pins mac32, LLVM and the shared patches from DiRT 3 v0.5.2, then applies the compatibility runtime patches in `patches/series` and the display patch from the pinned profiles. It builds the 32-bit Ports loader at the profile catalog's `Legosaga/loader-revision`, runs mac32's self-test, and verifies the signed local `.app` under `build/`. Set `MAC32_LLVM_SOURCE` to reuse a clean LLVM 17.0.6 checkout, or `MAC32_LEGO_SOURCE` to reuse a 32-bit Ports Git checkout that contains the pinned commit.
 
 The mac32 runtime retains its upstream GPL-3.0-or-later license; its source, patch references and third-party notices are available from the pinned build inputs. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
 
