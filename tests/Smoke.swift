@@ -23,12 +23,12 @@ enum Smoke {
                     try? GameIdentity.read(game.app).match()
                 }
                 try expect(grid2.contains { $0.steamID == "44350" }, "discovered GRID 2 selects its verified profile")
-                let saga = try games.filter { $0.appID == "32440" }.compactMap { game in
-                    try GameIdentity.read(game.app).edition?.preparation
+                let saga = games.filter { $0.appID == "32440" }.compactMap { game in
+                    try? GameIdentity.read(game.app).match()
                 }
-                try expect(saga.contains { $0.inputKind == .compatibilityLoader },
-                           "discovered Saga selects its experimental preparation")
-                print("Found \(games.count) Mac bundles; GRID 2 matched its verified profile and Saga its experimental recipe.")
+                try expect(saga.contains { $0.experimental && $0.isolatedSteamSaves },
+                           "discovered Saga selects its experimental profile with isolated saves")
+                print("Found \(games.count) Mac bundles; GRID 2 matched its verified profile and Saga its experimental Play profile.")
             }
         case "--runtime-payload" where args.count == 4:
             let manifest = URL(fileURLWithPath: args[3])
@@ -42,7 +42,9 @@ enum Smoke {
             guard let preparation = identity.edition?.preparation, preparation.inputKind == .compatibilityLoader else {
                 throw LauncherError("The original Steam edition did not offer the 32-bit Ports recipe.")
             }
-            try expect((try? identity.match()) == nil, "experimental Saga preparation is not advertised as a verified profile")
+            let profile = try identity.match()
+            try expect(profile.experimental && !GameProfileCatalog.supported.contains(profile),
+                       "Saga remains outside the verified edition list")
             print("Steam Saga \(identity.build) recognized for experimental copy preparation.")
             if args.count == 5 {
                 let resources = URL(fileURLWithPath: args[2]).appending(path: "Contents/Resources")
@@ -129,9 +131,17 @@ enum Smoke {
                 try expect(!identity.architectures.isEmpty, "unsupported edition still reports its architecture")
                 print("Rejected \(identity.bundleID) (\(identity.build), \(identity.architectureLabel))")
             }
-        case "--launch" where args.count == 4:
+        case "--launch" where args.count == 4, "--saga-startup" where args.count == 5:
             let identity = try GameIdentity.read(URL(fileURLWithPath: args[1]))
             let profile = try identity.match()
+            let sagaStartup = args.first == "--saga-startup"
+            if sagaStartup {
+                try expect(profile.steamID == "32440" && profile.isolatedSteamSaves,
+                           "Saga launch requires the isolated Steam profile")
+                let profiles = URL(fileURLWithPath: args[4])
+                try FileManager.default.createDirectory(at: profiles, withIntermediateDirectories: false,
+                                                        attributes: [.posixPermissions: 0o700])
+            }
             let contents = URL(fileURLWithPath: args[2]).appending(path: "Contents")
             let game = try PreparedGame.prepare(
                 identity, profile: profile, runtime: contents.appending(path: "Helpers/Mac32.app"),
@@ -140,17 +150,37 @@ enum Smoke {
             )
             print(game.log.path)
             let exited = DispatchSemaphore(value: 0)
-            let process = try game.start { result in
+            let settings = sagaStartup ? [GameSetting(id: "startup-trace", label: "Muted startup trace", environment: [
+                "MAC32_SOUND_MANAGER_MUTE": "1",
+                "MAC32_STEAMARGS": "BIsSubscribedApp"
+            ])] : []
+            let profiles = sagaStartup ? URL(fileURLWithPath: args[4]) : nil
+            let process = try game.start(settings: settings, profilesDirectory: profiles) { result in
                 print(result)
                 exited.signal()
             }
             fflush(nil)
-            if exited.wait(timeout: .now() + 120) == .timedOut {
+            let timedOut = exited.wait(timeout: .now() + (sagaStartup ? 20 : 120)) == .timedOut
+            if timedOut {
                 process.terminate()
                 process.waitUntilExit()
-                throw LauncherError("Startup probe timed out.")
+                if !sagaStartup { throw LauncherError("Startup probe timed out.") }
             }
-            try expect(process.terminationReason == .exit && process.terminationStatus == 0, "normal game exit")
+            if let profiles {
+                try expect(timedOut || (process.terminationReason == .exit && process.terminationStatus == 0),
+                           "Saga stays running or quits normally")
+                let log = try String(contentsOf: game.log, encoding: .utf8)
+                try expect(log.contains("steam: loaded host") && log.contains("STEAMREMOTESTORAGE_INTERFACE_VERSION013: 61 slots")
+                           && log.contains("[steamargs] BIsSubscribedApp: 00007eb8"),
+                           "Saga reaches the genuine Steam client, calls its ownership check, and sets up local storage")
+                let preferences = profiles.appending(path: "32440/Home/Library/Application Support/"
+                    + "Feral Interactive/LEGO Star Wars Saga/Preferences Data")
+                try expect(FileManager.default.isReadableFile(atPath: preferences.path),
+                           "the original game wrote preferences into the disposable profile")
+                print("Saga in-place startup reached Steam and wrote isolated preferences. No game-menu exit was tested.")
+            } else {
+                try expect(process.terminationReason == .exit && process.terminationStatus == 0, "normal game exit")
+            }
         default:
             try checkSettings()
             try checkRecommendedGridSettings()

@@ -23,6 +23,7 @@ struct GameProfile: Equatable, Sendable {
     var freshHelper = false
     var displayPolicy: GameDisplayPolicy = .native
     var isolatedSteamSaves = false
+    var experimental = false
 
     var sessionPrefix: String { steamID ?? bundleID }
     var helperID: String { "org.pipeknight.macgamecompat.\(steamID.map { "steam\($0)" } ?? "standalone.\(bundleID)")" }
@@ -139,10 +140,10 @@ struct GameIdentity: Sendable {
             throw LauncherError(reason)
         }
         guard architectures.contains("i386"),
-              let profile = GameProfileCatalog.supported.first(where: {
+              let profile = GameProfileCatalog.launchable.first(where: {
                   $0.bundleID == bundleID && $0.version == version && $0.build == build
               }) else {
-            throw LauncherError("There’s no verified profile for this Mac edition.")
+            throw LauncherError("There’s no launch profile for this Mac edition.")
         }
         if let requiredSHA256 = profile.requiredSHA256,
            requiredSHA256 != sha256 || profile.executable != executable {

@@ -218,7 +218,13 @@ private struct LauncherView: View {
             dropZone
             if let profile = model.profile {
                 gameCard(profile)
-            } else if let edition = model.identity?.edition, let preparation = edition.preparation {
+                if let edition = model.identity?.edition, let preparation = edition.preparation {
+                    DisclosureGroup("32-bit Ports compatibility copy") {
+                        preparationCard(edition, preparation)
+                    }
+                }
+            } else if let edition = model.identity?.edition, let preparation = edition.preparation,
+                      preparation.inputKind == .unity {
                 preparationCard(edition, preparation)
             } else if let unsupported = model.unsupported {
                 unsupportedCard(unsupported)
@@ -276,9 +282,10 @@ private struct LauncherView: View {
 
     private func gameCard(_ profile: GameProfile) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(profile.name, systemImage: "checkmark.circle.fill")
-                .font(.title3.bold()).foregroundStyle(.green)
-            Text("\(profile.editionLabel) · mac32 via Rosetta").font(.subheadline)
+            Label(profile.name, systemImage: profile.experimental ? "flask" : "checkmark.circle.fill")
+                .font(.title3.bold()).foregroundStyle(profile.experimental ? Color.orange : Color.green)
+            Text("\(profile.editionLabel) · \(profile.experimental ? "Experimental · " : "")mac32 via Rosetta")
+                .font(.subheadline)
             Text(profile.playtest).foregroundStyle(.secondary)
             Divider()
             Text("Recommended settings").font(.headline)

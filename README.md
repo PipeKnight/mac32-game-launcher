@@ -8,9 +8,11 @@ Select or drop an original i386 **Shadowrun Returns** app with Unity `4.2.2f1 (5
 
 The bundled preparation script adapts [Jakub Rolka’s MIT-licensed patch](https://github.com/Kub0wy/shadowrun-returns-apple-silicon/tree/2e99f2c483cef541dda9358b0421a99fa14a5a76); its license is shipped alongside the script. Supply the game and Unity files separately.
 
-### Experimental Steam Saga preparation
+### Experimental Steam Saga launch
 
-Select **LEGO Star Wars: The Complete Saga** Steam `1.2.1` (`124676.25672`). **Prepare Copy…** uses the bundled [32-bit Ports loader and packaging code](https://github.com/Yash-Singh1/32-bit-ports/tree/4c3a47defacdc466aa7128ba701f7ee2fbeff26e/native). Keep the original `LEGOStarWarsSagaData` beside the Steam app and choose a destination folder. The output folder contains the signed copy and its separate data. Keep Steam open for the publisher’s ownership check.
+Select **LEGO Star Wars: The Complete Saga** Steam `1.2.1` (`124676.25672`) and click **Play**. Keep the original `LEGOStarWarsSagaData` beside the Steam app and Steam open for the publisher’s ownership check. The game reads the original installation in place. Its preferences and progress stay under `~/Library/Application Support/Mac32 Game Launcher/Profiles/32440`; saves do not sync through Steam Cloud. A fresh chapter completion and reload through this launcher are pending.
+
+The **32-bit Ports compatibility copy** disclosure preserves the separate [bundled loader and packaging recipe](https://github.com/Yash-Singh1/32-bit-ports/tree/4c3a47defacdc466aa7128ba701f7ee2fbeff26e/native). **Prepare Copy…** in that section creates a signed copy and separate data in the chosen destination.
 
 ### Half-Life native staging
 
@@ -28,7 +30,7 @@ Run `./xash3d -game valve` from the generated `Half-Life Native` directory. The 
 
 1. Install the original Mac game. For a Steam edition, keep Steam open and signed in.
 2. Open **Mac32 Game Launcher**. Click **Choose Game…**, drop the game's `.app` from Finder, or select a Mac bundle in **Installed Steam Games…**. The Steam picker reads the default library and additional libraries Steam lists in `libraryfolders.vdf`.
-3. The launcher identifies the Mac edition and loads a verified profile when available. Review any optional settings and click **Play**. Keep the original installation layout, including adjacent game data.
+3. The launcher identifies the Mac edition and loads its profile when available. Experimental profiles are marked on the game card. Review any optional settings and click **Play**. Keep the original installation layout, including adjacent game data.
 
 **Supported Games…** lists the exact Mac editions and their playtest status. Use **Request Another Game…** from that list for a missing title. An unsupported build is shown in red, with **Create GitHub Issue…** to start a draft with the detected bundle ID, version, architecture and executable hash when available. The launcher doesn’t include your local path or send the report for you.
 
@@ -93,3 +95,5 @@ build/smoke --dirt3-settings "/absolute/path/to/DiRT 3 Complete Edition.app" "/a
 ```
 
 The settings regression uses a temporary copy. With Steam running, `build/smoke --launch <game.app> <launcher.app> <logs-directory>` exercises the same signed helper and launch arguments as the GUI, with a fresh macOS helper identity; quit the game normally within two minutes.
+
+`build/smoke --saga-startup <game.app> <launcher.app> <logs-directory> <new-profiles-directory>` checks the signed Saga launch and Steam startup with a disposable profile. It stops automatically after 20 seconds if the game is still running.

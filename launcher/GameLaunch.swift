@@ -111,6 +111,7 @@ struct PreparedGame: Sendable {
 
     func start(
         settings: [GameSetting] = [],
+        profilesDirectory: URL? = nil,
         terminated: @escaping @Sendable (String) -> Void
     ) throws -> Process {
         let output = try FileHandle(forWritingTo: log)
@@ -133,7 +134,7 @@ struct PreparedGame: Sendable {
         environment["SteamAppId"] = profile.steamID
         environment["SteamGameId"] = profile.steamID
         let saveLock = try profile.isolatedSteamSaves
-            ? isolateSteamSaves(for: process, environment: &environment)
+            ? isolateSteamSaves(for: process, environment: &environment, profilesDirectory: profilesDirectory)
             : nil
         process.environment = environment
         process.standardOutput = output
@@ -179,11 +180,13 @@ struct PreparedGame: Sendable {
     }
 
     private func isolateSteamSaves(
-        for process: Process, environment: inout [String: String]
+        for process: Process, environment: inout [String: String], profilesDirectory: URL?
     ) throws -> FileHandle {
         let files = FileManager.default
         let userHome = files.homeDirectoryForCurrentUser
-        let root = userHome.appending(path: "Library/Application Support/Mac32 Game Launcher/Profiles")
+        let profiles = profilesDirectory ??
+            userHome.appending(path: "Library/Application Support/Mac32 Game Launcher/Profiles")
+        let root = profiles
             .appending(path: profile.sessionPrefix, directoryHint: .isDirectory)
         let home = root.appending(path: "Home", directoryHint: .isDirectory)
         let saves = root.appending(path: "Saves", directoryHint: .isDirectory)
@@ -214,8 +217,10 @@ struct PreparedGame: Sendable {
         environment["MAC32_LOCAL_STEAM_SAVES"] = saves.path
         let sandbox = """
             (version 1) (allow default) (deny file-write*)
-            (allow file-write* (subpath (param "PROFILE")) (subpath (param "TEMP")))
-            (deny file-write* (subpath (param "INSTALL")))
+             (allow file-write* (subpath (param "PROFILE")) (subpath (param "TEMP")))
+             (deny file-write* (subpath (param "INSTALL")))
+             (deny file-read* (subpath (param "STEAM_USERDATA")))
+             (deny mach-lookup (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon"))
             (deny network-outbound (remote ip "*:*"))
             (allow network-outbound (remote ip "localhost:*"))
             """
@@ -233,6 +238,7 @@ struct PreparedGame: Sendable {
                              "-D", "PROFILE=\(root.resolvingSymlinksInPath().path)",
                              "-D", "TEMP=\(temporary.resolvingSymlinksInPath().path)",
                              "-D", "INSTALL=\(app.deletingLastPathComponent().path)",
+                             "-D", "STEAM_USERDATA=\(client.deletingLastPathComponent().appending(path: "userdata").resolvingSymlinksInPath().path)",
                              executable.path] + (process.arguments ?? [])
         return lock
     }
