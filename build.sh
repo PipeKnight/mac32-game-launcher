@@ -62,7 +62,9 @@ done
 while IFS= read -r patch; do
     git -C "$runtime" apply "$project/patches/$patch"
 done < "$project/patches/series"
-git -C "$runtime" apply "$scratch/profiles/RuntimePatches/mac32-profile-display.patch"
+for patch in mac32-profile-display mac32-icu-callback-context mac32-partial-munmap mac32-showdown-local-play; do
+    git -C "$runtime" apply "$scratch/profiles/RuntimePatches/$patch.patch"
+done
 cp "$grid_sites.c" "$grid_sites.h" "$runtime/patches/"
 
 if [[ -n "${MAC32_LLVM_SOURCE:-}" ]]; then

@@ -132,11 +132,15 @@ struct PreparedGame: Sendable {
         environment["MAC32_DISPLAY_MODE_POLICY"] = profile.displayPolicy.rawValue
         environment["SteamAppId"] = profile.steamID
         environment["SteamGameId"] = profile.steamID
+        let saveLock = try profile.isolatedSteamSaves
+            ? isolateSteamSaves(for: process, environment: &environment)
+            : nil
         process.environment = environment
         process.standardOutput = output
         process.standardError = output
         let log = self.log
         process.terminationHandler = { process in
+            try? saveLock?.close()
             let status = process.terminationStatus
             let result: String
             if process.terminationReason == .uncaughtSignal {
@@ -172,6 +176,65 @@ struct PreparedGame: Sendable {
             throw error
         }
         return process
+    }
+
+    private func isolateSteamSaves(
+        for process: Process, environment: inout [String: String]
+    ) throws -> FileHandle {
+        let files = FileManager.default
+        let userHome = files.homeDirectoryForCurrentUser
+        let root = userHome.appending(path: "Library/Application Support/Mac32 Game Launcher/Profiles")
+            .appending(path: profile.sessionPrefix, directoryHint: .isDirectory)
+        let home = root.appending(path: "Home", directoryHint: .isDirectory)
+        let saves = root.appending(path: "Saves", directoryHint: .isDirectory)
+        let temporary = log.deletingLastPathComponent().appending(path: "Temporary", directoryHint: .isDirectory)
+        let steam = home.appending(path: "Library/Application Support/Steam", directoryHint: .isDirectory)
+        for directory in [saves, temporary, steam, home.appending(path: "Library/Preferences")] {
+            try files.createDirectory(at: directory, withIntermediateDirectories: true,
+                                      attributes: [.posixPermissions: 0o700])
+        }
+
+        let lockPath = root.appending(path: ".session-lock").path
+        let descriptor = open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard descriptor >= 0 else { throw LauncherError("Couldn’t open the local save lock.") }
+        let lock = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            throw LauncherError("The local save profile is already in use.")
+        }
+
+        let client = userHome.appending(path: "Library/Application Support/Steam/Steam.AppBundle")
+        let link = steam.appending(path: "Steam.AppBundle")
+        if (try? files.destinationOfSymbolicLink(atPath: link.path)) != client.path {
+            try files.createSymbolicLink(at: link, withDestinationURL: client)
+        }
+
+        environment["HOME"] = home.path
+        environment["CFFIXED_USER_HOME"] = home.path
+        environment["TMPDIR"] = temporary.path
+        environment["MAC32_LOCAL_STEAM_SAVES"] = saves.path
+        let sandbox = """
+            (version 1) (allow default) (deny file-write*)
+            (allow file-write* (subpath (param "PROFILE")) (subpath (param "TEMP")))
+            (deny file-write* (subpath (param "INSTALL")))
+            (deny network-outbound (remote ip "*:*"))
+            (allow network-outbound (remote ip "localhost:*"))
+            """
+        // Darwin tmpnam in this runtime uses a short pathname under /tmp.
+        // exec preserves the shell PID, so only this game's generated names are writable.
+        let launch = #"""
+            policy=$1
+            shift
+            tmpnam=$(printf '(allow file-write* (regex #"^/private/tmp/mac32[.]%s[.][0-9]+$"))' "$$")
+            exec /usr/bin/sandbox-exec -p "$policy
+            $tmpnam" "$@"
+            """#
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", launch, "mac32-local-saves", sandbox,
+                             "-D", "PROFILE=\(root.resolvingSymlinksInPath().path)",
+                             "-D", "TEMP=\(temporary.resolvingSymlinksInPath().path)",
+                             "-D", "INSTALL=\(app.deletingLastPathComponent().path)",
+                             executable.path] + (process.arguments ?? [])
+        return lock
     }
 }
 

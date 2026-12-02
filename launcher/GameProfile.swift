@@ -22,6 +22,7 @@ struct GameProfile: Equatable, Sendable {
     let recommendedSettings: String
     var freshHelper = false
     var displayPolicy: GameDisplayPolicy = .native
+    var isolatedSteamSaves = false
 
     var sessionPrefix: String { steamID ?? bundleID }
     var helperID: String { "org.pipeknight.macgamecompat.\(steamID.map { "steam\($0)" } ?? "standalone.\(bundleID)")" }

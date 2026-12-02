@@ -35,6 +35,7 @@ Run `./xash3d -game valve` from the generated `Half-Life Native` directory. The 
 | Mac edition | Mac build | Playtest on Apple M4, macOS 15.7.7 |
 | --- | --- | --- |
 | DiRT 3 Complete Edition (Steam `321040`) | `1.0.3 (92701.18470.3)` | The original DiRT 3 launcher drove a Finland Time Trial and reloaded a Steam profile. This launcher has verified matching, runtime patch selection and settings on a copy. |
+| DiRT Showdown (Steam `201700`) | `1.1.1`, Steam build `766171` | **Play** starts the installed game, loads an isolated profile, and supports normal quit. Audio playback is muted on this route. |
 | GRID (extracted data, standalone) | `1.0 (32756)` | Finished **Okutama Sprint Circuit**, reloaded a `01:38.13` personal best and verified digital game audio. |
 | GRID 2 (`44350`) | `1.0 (60249.16319)` | Finished an offline event, quit from the menu and reloaded the Steam profile. |
 | Borderlands: The Pre-Sequel (`261640`) | `1.0.7 (133511)` | Played **Welcome to Helios**, used **Save and Quit**, and reloaded the mission checkpoint. |
@@ -55,6 +56,7 @@ resolution and aspect ratio. Borderlands keeps its original startup settings.
 
 
 - **DiRT 3 Complete Edition:** **Skip startup videos** starts checked. The game defaults to fullscreen; **Run in a window** and **Enable Adaptive Triggers** are optional. **Apply recommended settings** uses a `1512 × 982` window, mostly Low detail, **Distant Vehicles = Medium** for cockpit steering-wheel animation, and MSAA off. It requires the tested desktop size and existing Feral preferences. The backup `dirt3-preferences.before.xml` is beside the session log; close the game before restoring it to `~/Library/Application Support/Feral Interactive/DiRT 3 Complete Edition/Preferences Data`.
+- **DiRT Showdown:** Select the original `.app` in its Steam installation and leave Steam running. The launcher uses a separate local save store at `~/Library/Application Support/Mac32 Game Launcher/Profiles/201700/Saves`. The game does not sync these saves to Steam Cloud. A `1024 × 768` window was used in the diagnostic Nevada race.
 - **GRID (extracted data):** the launcher turns off GRID’s legacy startup update check. If it changes an existing file, the original is backed up as `grid-preferences.before.xml` beside the session log. Use the original Feral options window for graphics settings. If the game window stays behind the launcher, activate GRID from the Dock.
 - **GRID 2:** **Apply recommended settings** sets fullscreen `1512 × 982`, Low quality and 2× MSAA on the tested Retina desktop. It requires GRID 2 to have created its preferences. The launcher backs up `Preferences Data` as `grid2-preferences.before.xml` beside the session log. To undo the preset, close the game and restore that backup to `~/Library/Application Support/Feral Interactive/Grid 2/Preferences Data`.
 - GRID 2’s separate Cloth and Water switch disables tessellation in an existing graphics XML without changing its resolution or AA. It backs up the XML as `hardware_settings_config.before.xml`; restore it to `HardwareSettings/hardware_settings_config.xml` inside the GRID 2 settings directory. Both switches start off. You can also set Cloth and Water to **Low** in-game.
@@ -72,7 +74,7 @@ From this repository:
 bash build.sh
 ```
 
-The script pins mac32, LLVM and the shared patches from DiRT 3 v0.5.2, then applies the compatibility runtime patches in `patches/series` and the display patch from the pinned profiles. It builds the 32-bit Ports loader at the profile catalog's `Legosaga/loader-revision`, runs mac32's self-test, and verifies the signed local `.app` under `build/`. Set `MAC32_LLVM_SOURCE` to reuse a clean LLVM 17.0.6 checkout, or `MAC32_LEGO_SOURCE` to reuse a 32-bit Ports Git checkout that contains the pinned commit.
+The script pins mac32, LLVM and the shared patches from DiRT 3 v0.5.2, then applies the compatibility runtime patches in `patches/series` and `RuntimePatches` from the pinned profiles. It builds the 32-bit Ports loader at the profile catalog's `Legosaga/loader-revision`, runs mac32's self-test, and verifies the signed local `.app` under `build/`. Set `MAC32_LLVM_SOURCE` to reuse a clean LLVM 17.0.6 checkout, or `MAC32_LEGO_SOURCE` to reuse a 32-bit Ports Git checkout that contains the pinned commit.
 
 The mac32 runtime retains its upstream GPL-3.0-or-later license; its source, patch references and third-party notices are available from the pinned build inputs. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
 
