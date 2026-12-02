@@ -287,8 +287,11 @@ enum Smoke {
             )
             let plist = game.executable.deletingLastPathComponent().deletingLastPathComponent()
                 .appending(path: "Info.plist")
-            return (try PropertyListSerialization.propertyList(from: Data(contentsOf: plist), format: nil)
-                    as? [String: Any])?["CFBundleIdentifier"] as? String
+            let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: plist), format: nil)
+                as? [String: Any]
+            try expect(info?["LSSupportsGameMode"] as? Bool == true,
+                       "the signed game helper opts into macOS Game Mode")
+            return info?["CFBundleIdentifier"] as? String
         }
         try expect(identifiers.allSatisfy { $0?.hasPrefix("\(profile.helperID).test") == true }
                    && identifiers[0] != identifiers[1], "the production path signs a fresh GRID helper every run")
