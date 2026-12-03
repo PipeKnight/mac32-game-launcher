@@ -349,7 +349,7 @@ enum Smoke {
         let original = Data("""
             <registry><key name="HKEY_CURRENT_USER"><key name="Software"><key name="Original Developer">
             <key name="GRID"><key name="Setup">
-              <value name="SUCheckAtStartup" type="integer">1</value>
+              <value name="SUCheckAtStartup" type="integer"/>
               <value name="UseSparkle" type="integer">1</value>
               <value name="ScreenW" type="integer">1280</value>
             </key></key></key></key></key></registry>
