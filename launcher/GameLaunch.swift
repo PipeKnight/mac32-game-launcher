@@ -66,6 +66,12 @@ struct PreparedGame: Sendable {
         let output = try FileHandle(forWritingTo: log, creatingWith: "Game: \(profile.name) (\(profile.editionLabel))\n")
         defer { try? output.close() }
 
+        if case .rosettaSteamHelper(let name) = profile.runtime {
+            let helper = try GameIdentity.binaryURL(in: identity.app, named: name)
+            try output.write(contentsOf: Data("Runtime: Rosetta with the original Steam helper\n".utf8))
+            return Self(executable: helper, app: identity.app, profile: profile, log: log)
+        }
+
         let helper = session.appending(path: "Mac32.app", directoryHint: .isDirectory)
         try sign(["--verify", "--deep", "--strict", runtime.path], output: output)
         try files.copyItem(at: runtime, to: helper)
@@ -119,12 +125,18 @@ struct PreparedGame: Sendable {
         try output.seekToEnd()
 
         let process = Process()
-        process.executableURL = executable
         process.currentDirectoryURL = app.deletingLastPathComponent()
-        let libraries = ["Frameworks", "Resources", "MacOS"].flatMap {
-            ["-L", app.appending(path: "Contents/\($0)").path]
+        switch profile.runtime {
+        case .mac32:
+            process.executableURL = executable
+            let libraries = ["Frameworks", "Resources", "MacOS"].flatMap {
+                ["-L", app.appending(path: "Contents/\($0)").path]
+            }
+            process.arguments = ["-v"] + libraries + [app.path]
+        case .rosettaSteamHelper:
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/arch")
+            process.arguments = ["-x86_64", executable.path, "\(app.lastPathComponent)/Contents/MacOS/\(profile.executable)"]
         }
-        process.arguments = ["-v"] + libraries + [app.path]
         var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("MAC32_") }
         environment.merge(profile.environment, uniquingKeysWith: { _, profile in profile })
         for setting in settings {
@@ -217,7 +229,7 @@ struct PreparedGame: Sendable {
         environment["MAC32_LOCAL_STEAM_SAVES"] = saves.path
         let sandbox = """
             (version 1) (allow default) (deny file-write*)
-             (allow file-write* (subpath (param "PROFILE")) (subpath (param "TEMP")))
+             (allow file-write* (subpath (param "PROFILE")) (subpath (param "TEMP")) (literal "/dev/null"))
              (deny file-write* (subpath (param "INSTALL")))
              (deny file-read* (subpath (param "STEAM_USERDATA")))
              (deny mach-lookup (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon"))
@@ -233,13 +245,14 @@ struct PreparedGame: Sendable {
             exec /usr/bin/sandbox-exec -p "$policy
             $tmpnam" "$@"
             """#
+        guard let command = process.executableURL else { throw LauncherError("The game command is missing.") }
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", launch, "mac32-local-saves", sandbox,
                              "-D", "PROFILE=\(root.resolvingSymlinksInPath().path)",
                              "-D", "TEMP=\(temporary.resolvingSymlinksInPath().path)",
                              "-D", "INSTALL=\(app.deletingLastPathComponent().path)",
                              "-D", "STEAM_USERDATA=\(client.deletingLastPathComponent().appending(path: "userdata").resolvingSymlinksInPath().path)",
-                             executable.path] + (process.arguments ?? [])
+                              command.path] + (process.arguments ?? [])
         return lock
     }
 }

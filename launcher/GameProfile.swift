@@ -7,6 +7,18 @@ enum GameDisplayPolicy: String, Sendable {
     case native, dirt3, grid, grid2, unity
 }
 
+enum GameRuntime: Equatable, Sendable {
+    case mac32
+    case rosettaSteamHelper(String)
+
+    var requiredArchitecture: String {
+        switch self {
+        case .mac32: "i386"
+        case .rosettaSteamHelper: "x86_64"
+        }
+    }
+}
+
 struct GameProfile: Equatable, Sendable {
     let name: String
     let steamID: String?
@@ -24,6 +36,7 @@ struct GameProfile: Equatable, Sendable {
     var displayPolicy: GameDisplayPolicy = .native
     var isolatedSteamSaves = false
     var experimental = false
+    var runtime: GameRuntime = .mac32
 
     var sessionPrefix: String { steamID ?? bundleID }
     var helperID: String { "org.pipeknight.macgamecompat.\(steamID.map { "steam\($0)" } ?? "standalone.\(bundleID)")" }
@@ -91,9 +104,10 @@ struct GameIdentity: Sendable {
             throw LauncherError("Choose the .app or the main executable named in its Info.plist.")
         }
         let edition = GameProfileCatalog.edition(in: app, bundleID: bundleID, metadata: values)
+        let bundleVersion = values["CFBundleVersion"] as? String ?? "Unknown"
         return Self(
-            app: app, bundleID: bundleID, version: values["CFBundleShortVersionString"] as? String ?? "Unknown",
-            build: edition?.build ?? (values["CFBundleVersion"] as? String) ?? "Unknown", executable: executable,
+            app: app, bundleID: bundleID, version: values["CFBundleShortVersionString"] as? String ?? bundleVersion,
+            build: edition?.build ?? bundleVersion, executable: executable,
             architectures: architectures(of: binary), sha256: try hash(binary),
             edition: edition
         )
@@ -139,10 +153,9 @@ struct GameIdentity: Sendable {
         if let reason = edition?.unsupportedReason {
             throw LauncherError(reason)
         }
-        guard architectures.contains("i386"),
-              let profile = GameProfileCatalog.launchable.first(where: {
+        guard let profile = GameProfileCatalog.launchable.first(where: {
                   $0.bundleID == bundleID && $0.version == version && $0.build == build
-              }) else {
+              }), architectures.contains(profile.runtime.requiredArchitecture) else {
             throw LauncherError("There’s no launch profile for this Mac edition.")
         }
         if let requiredSHA256 = profile.requiredSHA256,
@@ -155,6 +168,12 @@ struct GameIdentity: Sendable {
             guard Self.architectures(of: binary).contains("i386"),
                   Self.architectures(of: steamLibrary).contains("i386") else {
                 throw LauncherError("This Steam edition needs an i386 game executable and Steam library.")
+            }
+        }
+        if case .rosettaSteamHelper(let name) = profile.runtime {
+            let helper = try Self.binaryURL(in: app, named: name)
+            guard Self.architectures(of: helper).contains(profile.runtime.requiredArchitecture) else {
+                throw LauncherError("The original Steam helper needs a compatible Intel 64-bit executable.")
             }
         }
         if let data = profile.adjacentData,
