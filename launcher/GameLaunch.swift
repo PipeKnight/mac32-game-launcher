@@ -148,7 +148,6 @@ struct PreparedGame: Sendable {
         let saveLock = try profile.isolatedSteamSaves
             ? isolateSteamSaves(for: process, environment: &environment, profilesDirectory: profilesDirectory)
             : nil
-        process.environment = environment
         process.standardOutput = output
         process.standardError = output
         let log = self.log
@@ -174,6 +173,12 @@ struct PreparedGame: Sendable {
         let backupDirectory = log.deletingLastPathComponent()
         var changes: [SettingsChange] = []
         do {
+            if saveLock != nil, let home = environment["CFFIXED_USER_HOME"],
+               let change = try GameProfileCatalog.prepareIsolatedLaunch(
+                for: profile, app: app, home: URL(fileURLWithPath: home), settings: settings,
+                environment: &environment, backupDirectory: backupDirectory) {
+                changes.append(change)
+            }
             if let change = try GameProfileCatalog.prepareLaunch(for: profile, backupDirectory: backupDirectory) {
                 changes.append(change)
             }
@@ -183,6 +188,7 @@ struct PreparedGame: Sendable {
                     changes.append(change)
                 }
             }
+            process.environment = environment
             try process.run()
         } catch {
             try SettingsChange.restore(changes)
@@ -246,13 +252,26 @@ struct PreparedGame: Sendable {
             $tmpnam" "$@"
             """#
         guard let command = process.executableURL else { throw LauncherError("The game command is missing.") }
+        // Seatbelt matches the kernel path. Foundation can shorten /private/var
+        // to /var even after resolving symlinks, which denies writes to test profiles.
+        func sandboxPath(_ directory: URL) throws -> String {
+            guard let path = realpath(directory.path, nil) else {
+                throw LauncherError("Couldn’t resolve a directory for the local save sandbox.")
+            }
+            defer { free(path) }
+            return String(cString: path)
+        }
+        let steamUserdata = client.deletingLastPathComponent().appending(path: "userdata")
+        let steamUserdataPath = files.fileExists(atPath: steamUserdata.path)
+            ? try sandboxPath(steamUserdata)
+            : try sandboxPath(steamUserdata.deletingLastPathComponent()) + "/userdata"
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", launch, "mac32-local-saves", sandbox,
-                             "-D", "PROFILE=\(root.resolvingSymlinksInPath().path)",
-                             "-D", "TEMP=\(temporary.resolvingSymlinksInPath().path)",
-                             "-D", "INSTALL=\(app.deletingLastPathComponent().path)",
-                             "-D", "STEAM_USERDATA=\(client.deletingLastPathComponent().appending(path: "userdata").resolvingSymlinksInPath().path)",
-                              command.path] + (process.arguments ?? [])
+                              "-D", "PROFILE=\(try sandboxPath(root))",
+                              "-D", "TEMP=\(try sandboxPath(temporary))",
+                              "-D", "INSTALL=\(try sandboxPath(app.deletingLastPathComponent()))",
+                              "-D", "STEAM_USERDATA=\(steamUserdataPath)",
+                               command.path] + (process.arguments ?? [])
         return lock
     }
 }
