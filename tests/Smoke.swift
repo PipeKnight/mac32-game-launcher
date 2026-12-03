@@ -108,9 +108,12 @@ enum Smoke {
                     let profile = try identity.match()
                     try expect(profile.steamID == nil && profile.freshHelper, "extracted GRID uses a fresh standalone helper")
                     try expect(profile.environment == ["MAC32_NATIVE_CARBON_QUEUE": "1",
-                                                       "MAC32_GRID_COMPAT_INPUT": "1",
-                                                       "MAC32_KEEP_SYSTEM_CURSOR": "1"],
-                               "extracted GRID receives the qualified runtime settings")
+                                                        "MAC32_GRID_COMPAT_INPUT": "1",
+                                                        "MAC32_KEEP_SYSTEM_CURSOR": "1"],
+                                "extracted GRID receives the qualified runtime settings")
+                    let options = GameProfileCatalog.settings(for: profile, screenSize: nil)
+                    try expect(options.filter(\.selectedByDefault).map(\.id) == ["windowed"],
+                               "the catalog offers windowed Play for extracted GRID")
                     if args.count == 4 { try checkGridHelper(identity, profile: profile, launcher: args[3]) }
                 } else {
                     try expect((try? identity.match()) == nil, "retail GRID stays unsupported")
@@ -364,7 +367,18 @@ enum Smoke {
         }
         let repeated = try OriginalGridSettings.disableStartupUpdate(in: settings, backupDirectory: directory)
         try expect(repeated == nil, "startup preparation needs no write once the updater is off")
-        try SettingsChange.restore([change])
+        let windowOption = OriginalGridSettings.windowOption(in: settings)
+        try expect(windowOption.selectedByDefault, "extracted GRID defaults to windowed")
+        guard let windowChange = try windowOption.apply(directory) else {
+            throw LauncherError("Smoke check failed: extracted GRID window setting did not change preferences")
+        }
+        let windowed = try XMLDocument(contentsOf: file)
+        for (name, value) in ["FullScreen": "0", "SUCheckAtStartup": "0", "ScreenW": "1280"] {
+            let entries = try windowed.nodes(forXPath: "\(startup)/value[@name='\(name)']")
+            try expect(entries.count == 1 && entries.first?.stringValue == value, "windowed GRID preference \(name)")
+        }
+        try expect(try windowOption.apply(directory) == nil, "windowed GRID preference needs no repeat write")
+        try SettingsChange.restore([change, windowChange])
         let restored = try Data(contentsOf: file)
         try expect(restored == original, "failed launch rolls back existing preferences")
     }
@@ -448,8 +462,9 @@ enum Smoke {
 
         let options = Dirt3Profile.settings(screenSize: size, settingsDirectory: directory)
         let offered = GameProfileCatalog.settings(for: profile, screenSize: size)
-        try expect(options.map(\.label) == offered.map(\.label) && options.filter(\.selectedByDefault).map(\.id) == ["skip-videos"],
-                   "catalog supplies the four DiRT 3 controls with only video skip initially checked")
+        try expect(options.map(\.label) == offered.map(\.label) &&
+                   offered.filter(\.selectedByDefault).map(\.id) == ["skip-videos", "windowed"],
+                   "catalog supplies the four DiRT 3 controls with video skip and windowing initially checked")
         let wrongSize = Dirt3Profile.settings(screenSize: CGSize(width: 1280, height: 720), settingsDirectory: directory)
         try expect(wrongSize.first(where: { $0.id == "recommended" })?.unavailableReason != nil,
                    "the Retina preset is disabled at a different desktop size")
@@ -531,7 +546,7 @@ enum Smoke {
             """.utf8)
         let retinaSize = CGSize(width: 1512, height: 982)
         let uninitialized = GridSettings.options(screenSize: retinaSize, settingsDirectory: directory)
-        try expect(uninitialized.count == 2 && uninitialized.allSatisfy { $0.unavailableReason != nil },
+        try expect(uninitialized.count == 2 && uninitialized.allSatisfy { $0.unavailableReason != nil && !$0.selectedByDefault },
                    "the Retina preset and window setting require an initialized GRID 2 profile")
         try original.write(to: file)
         let unavailable = GridSettings.options(screenSize: nil, settingsDirectory: directory)
@@ -539,8 +554,9 @@ enum Smoke {
                    "the preset is disabled when the display is not qualified")
         let options = GridSettings.options(screenSize: retinaSize, settingsDirectory: directory)
         try expect(options.map(\.id) == ["recommended", "windowed"] &&
-                   options.allSatisfy { $0.unavailableReason == nil },
-                   "the initialized profile offers the Retina preset followed by the window setting")
+                   options.allSatisfy { $0.unavailableReason == nil } &&
+                   options.filter(\.selectedByDefault).map(\.id) == ["windowed"],
+                   "the initialized profile defaults to windowed and offers the Retina preset separately")
         guard let change = try options[0].apply(directory) else {
             throw LauncherError("Smoke check failed: GRID 2 preset did not change the profile")
         }
