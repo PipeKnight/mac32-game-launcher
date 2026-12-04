@@ -92,9 +92,11 @@ struct PreparedGame: Sendable {
         }
 
         let helper = session.appending(path: "Mac32.app", directoryHint: .isDirectory)
-        try sign(["--verify", "--deep", "--strict", runtime.path], output: output)
-        try files.copyItem(at: runtime, to: helper)
-        let manifest = entitlements.deletingLastPathComponent().appending(path: "mac32-runtime.json")
+        let localRuntime = try GameProfileCatalog.localMac32Runtime(for: profile)
+        let source = localRuntime?.appending(path: "Mac32.app") ?? runtime
+        let manifest = (localRuntime ?? entitlements.deletingLastPathComponent()).appending(path: "mac32-runtime.json")
+        try sign(["--verify", "--deep", "--strict", source.path], output: output)
+        try files.copyItem(at: source, to: helper)
         let payload = try RuntimePayload.verify(in: helper, manifest: manifest)
         try output.write(contentsOf: Data("mac32 runtime: \(payload.revision)\n".utf8))
         let plist = helper.appending(path: "Contents/Info.plist")
@@ -214,6 +216,7 @@ struct PreparedGame: Sendable {
         do {
             if let dataVolume {
                 try GameProfileCatalog.setDataVolume(for: profile, at: dataVolume.url, environment: &environment)
+                process.currentDirectoryURL = dataVolume.url
             }
             if saveLock != nil, let home = environment["CFFIXED_USER_HOME"],
                let change = try GameProfileCatalog.prepareIsolatedLaunch(
