@@ -101,6 +101,7 @@ fi
 lego_build="$scratch/lego-build"
 mkdir "$lego_build"
 git -C "$lego_source" archive "$lego_revision" native | tar -xf - -C "$lego_build"
+git -C "$lego_build" apply "$scratch/profiles/RuntimePatches/32-bit-ports-original-marvel.patch"
 make -C "$lego_build/native" -j"$jobs" build/game_loader
 lego_loader="$lego_build/native/build/game_loader"
 /usr/bin/lipo "$lego_loader" -verify_arch x86_64

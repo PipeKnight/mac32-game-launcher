@@ -90,6 +90,26 @@ struct PreparedGame: Sendable {
             try output.write(contentsOf: Data("Runtime: Rosetta with isolated game data\n".utf8))
             return Self(executable: binary, app: identity.app, profile: profile, log: log, rosettaAdapter: adapter)
         }
+        if profile.runtime == .rosettaGuest {
+            let source = runtime.deletingLastPathComponent().appending(path: "game_loader")
+            try sign(["--verify", "--strict", source.path], output: output, component: "32-bit Ports loader")
+            let helper = session.appending(path: "LegacyGame.app", directoryHint: .isDirectory)
+            let contents = helper.appending(path: "Contents", directoryHint: .isDirectory)
+            let binaries = contents.appending(path: "MacOS", directoryHint: .isDirectory)
+            try files.createDirectory(at: binaries, withIntermediateDirectories: true)
+            let binary = binaries.appending(path: "game_loader")
+            try files.copyItem(at: source, to: binary)
+            let info = ["CFBundleIdentifier": profile.helperID, "CFBundleName": profile.name,
+                        "CFBundleExecutable": "game_loader", "CFBundlePackageType": "APPL",
+                        "CFBundleVersion": profile.build]
+            let plist = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            try plist.write(to: contents.appending(path: "Info.plist"), options: .atomic)
+            try sign(["--force", "--sign", "-", helper.path], output: output, component: "32-bit Ports game helper")
+            try sign(["--verify", "--deep", "--strict", helper.path], output: output,
+                     component: "32-bit Ports game helper")
+            try output.write(contentsOf: Data("Runtime: 32-bit Ports with original Steam data\n".utf8))
+            return Self(executable: binary, app: identity.app, profile: profile, log: log)
+        }
 
         let helper = session.appending(path: "Mac32.app", directoryHint: .isDirectory)
         let localRuntime = try GameProfileCatalog.localMac32Runtime(for: profile)
@@ -173,8 +193,14 @@ struct PreparedGame: Sendable {
             process.executableURL = URL(fileURLWithPath: "/usr/bin/arch")
             process.arguments = ["-x86_64", "/usr/bin/env", "DYLD_INSERT_LIBRARIES=\(rosettaAdapter.path)", executable.path] +
                 GameProfileCatalog.rosettaArguments(for: profile, settings: settings)
+        case .rosettaGuest:
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/arch")
+            let image = try GameIdentity.binaryURL(in: app, named: profile.executable)
+            process.arguments = ["-x86_64", executable.path, image.path]
         }
-        var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("MAC32_") }
+        var environment = ProcessInfo.processInfo.environment.filter {
+            !$0.key.hasPrefix("MAC32_") && !$0.key.hasPrefix("LP32_")
+        }
         environment.merge(profile.environment, uniquingKeysWith: { _, profile in profile })
         for setting in settings {
             environment.merge(setting.environment, uniquingKeysWith: { _, selected in selected })

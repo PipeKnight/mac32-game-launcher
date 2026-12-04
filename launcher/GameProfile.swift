@@ -12,10 +12,11 @@ enum GameRuntime: Equatable, Sendable {
     case nativeDataEngine
     case rosettaSteamHelper(String)
     case rosettaExecutable(adapter: String)
+    case rosettaGuest
 
     var requiredArchitecture: String {
         switch self {
-        case .mac32, .nativeDataEngine: "i386"
+        case .mac32, .nativeDataEngine, .rosettaGuest: "i386"
         case .rosettaSteamHelper, .rosettaExecutable: "x86_64"
         }
     }
@@ -25,6 +26,7 @@ enum GameRuntime: Equatable, Sendable {
         case .mac32: "mac32 via Rosetta"
         case .nativeDataEngine: "Native Apple silicon"
         case .rosettaSteamHelper, .rosettaExecutable: "Rosetta"
+        case .rosettaGuest: "32-bit Ports via Rosetta"
         }
     }
 }
