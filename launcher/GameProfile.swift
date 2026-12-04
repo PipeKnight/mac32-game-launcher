@@ -17,6 +17,13 @@ enum GameRuntime: Equatable, Sendable {
         case .rosettaSteamHelper: "x86_64"
         }
     }
+
+    var launchLabel: String {
+        switch self {
+        case .mac32: "mac32 via Rosetta"
+        case .rosettaSteamHelper: "Rosetta"
+        }
+    }
 }
 
 struct GameProfile: Equatable, Sendable {

@@ -237,7 +237,7 @@ private struct LauncherView: View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Mac32 Game Launcher").font(.largeTitle.weight(.semibold))
-                Text("Play verified 32-bit Mac games on Apple silicon.")
+                 Text("Play verified legacy Mac games on Apple silicon.")
                     .foregroundStyle(.secondary)
             }
             dropZone
@@ -322,7 +322,7 @@ private struct LauncherView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label(profile.name, systemImage: profile.experimental ? "flask" : "checkmark.circle.fill")
                 .font(.title3.bold()).foregroundStyle(profile.experimental ? Color.orange : Color.green)
-            Text("\(profile.editionLabel) · \(profile.experimental ? "Experimental · " : "")mac32 via Rosetta")
+            Text("\(profile.editionLabel) · \(profile.experimental ? "Experimental · " : "")\(profile.runtime.launchLabel)")
                 .font(.subheadline)
             Text(profile.playtest).foregroundStyle(.secondary)
             Divider()
