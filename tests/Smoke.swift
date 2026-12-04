@@ -132,7 +132,7 @@ enum Smoke {
                 print("\(expected) (\(identity.build), \(identity.architectureLabel))")
             }
             try checkOriginalGridStartupSettings()
-            print("Extracted GRID and experimental boxed GRID matched separately; startup preferences and rollback passed.")
+            print("Extracted and boxed GRID matched separately; startup preferences and rollback passed.")
         case "--reject" where args.count > 1:
             for path in args.dropFirst() {
                 let identity = try GameIdentity.read(URL(fileURLWithPath: path))
