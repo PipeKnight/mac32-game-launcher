@@ -64,7 +64,7 @@ while IFS= read -r patch; do
 done < "$project/patches/series"
 for patch in mac32-profile-display mac32-icu-callback-context mac32-partial-munmap \
     mac32-showdown-local-play mac32-saga-local-play mac32-feral-startup-apis mac32-hobbit-steam \
-    mac32-grid-boxed-local mac32-batman3-steam mac32-kingdom-runtime; do
+    mac32-grid-boxed-local mac32-batman3-steam mac32-kingdom-runtime mac32-caster-runtime; do
     git -C "$runtime" apply "$scratch/profiles/RuntimePatches/$patch.patch"
 done
 cp "$grid_sites.c" "$grid_sites.h" "$runtime/patches/"
