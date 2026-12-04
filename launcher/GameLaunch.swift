@@ -49,6 +49,7 @@ struct PreparedGame: Sendable {
     let app: URL
     let profile: GameProfile
     let log: URL
+    var rosettaAdapter: URL? = nil
 
     static func prepare(
         _ selection: GameIdentity, profile: GameProfile, runtime: URL, entitlements: URL, logs: URL,
@@ -70,6 +71,13 @@ struct PreparedGame: Sendable {
             let helper = try GameIdentity.binaryURL(in: identity.app, named: name)
             try output.write(contentsOf: Data("Runtime: Rosetta with the original Steam helper\n".utf8))
             return Self(executable: helper, app: identity.app, profile: profile, log: log)
+        }
+        if case .rosettaExecutable(let adapterName) = profile.runtime {
+            let binary = try GameIdentity.binaryURL(in: identity.app, named: identity.executable)
+            let adapter = runtime.deletingLastPathComponent().appending(path: adapterName)
+            try sign(["--verify", "--strict", adapter.path], output: output, component: "Rosetta adapter")
+            try output.write(contentsOf: Data("Runtime: Rosetta with isolated game data\n".utf8))
+            return Self(executable: binary, app: identity.app, profile: profile, log: log, rosettaAdapter: adapter)
         }
 
         let helper = session.appending(path: "Mac32.app", directoryHint: .isDirectory)
@@ -105,7 +113,8 @@ struct PreparedGame: Sendable {
                     app: identity.app, profile: profile, log: log)
     }
 
-    private static func sign(_ arguments: [String], output: FileHandle) throws {
+    private static func sign(_ arguments: [String], output: FileHandle,
+                             component: String = "per-game mac32 helper") throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
         process.arguments = arguments
@@ -114,7 +123,7 @@ struct PreparedGame: Sendable {
         try process.run()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
-            throw LauncherError("Couldn’t sign or verify the per-game mac32 helper. See the session log.")
+            throw LauncherError("Couldn’t sign or verify the \(component). See the session log.")
         }
     }
 
@@ -139,6 +148,11 @@ struct PreparedGame: Sendable {
         case .rosettaSteamHelper:
             process.executableURL = URL(fileURLWithPath: "/usr/bin/arch")
             process.arguments = ["-x86_64", executable.path, "\(app.lastPathComponent)/Contents/MacOS/\(profile.executable)"]
+        case .rosettaExecutable:
+            guard let rosettaAdapter else { throw LauncherError("The bundled Rosetta adapter is missing.") }
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/arch")
+            process.arguments = ["-x86_64", "/usr/bin/env", "DYLD_INSERT_LIBRARIES=\(rosettaAdapter.path)", executable.path] +
+                GameProfileCatalog.rosettaArguments(for: profile, settings: settings)
         }
         var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("MAC32_") }
         environment.merge(profile.environment, uniquingKeysWith: { _, profile in profile })

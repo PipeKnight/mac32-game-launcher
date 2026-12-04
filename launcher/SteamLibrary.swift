@@ -7,13 +7,15 @@ enum SteamLibrary {
         let appID: String
         let name: String
         let app: URL
+        let build: String?
 
         var id: URL { app }
     }
 
     static func installedMacGames(
         at steamRoot: URL = FileManager.default.homeDirectoryForCurrentUser
-            .appending(path: "Library/Application Support/Steam")
+            .appending(path: "Library/Application Support/Steam"),
+        appID: String? = nil
     ) -> [Game] {
         let libraryList = read(steamRoot.appending(path: "steamapps/libraryfolders.vdf"))?["libraryfolders"]?.fields
         let external = (libraryList ?? [:]).compactMap { key, folder -> URL? in
@@ -23,17 +25,18 @@ enum SteamLibrary {
             return URL(fileURLWithPath: path, isDirectory: true)
         }
         let libraries = Set(([steamRoot] + external).map { $0.standardizedFileURL.resolvingSymlinksInPath() })
-        let games = libraries.flatMap(scan)
+        let games = libraries.flatMap { scan($0, appID: appID) }
         return Dictionary(grouping: games, by: \.id).values.compactMap(\.first).sorted {
             let order = $0.name.localizedStandardCompare($1.name)
             return order == .orderedSame ? $0.app.path < $1.app.path : order == .orderedAscending
         }
     }
 
-    private static func scan(_ library: URL) -> [Game] {
+    private static func scan(_ library: URL, appID: String?) -> [Game] {
         let steamapps = library.appending(path: "steamapps").resolvingSymlinksInPath()
         let common = steamapps.appending(path: "common").resolvingSymlinksInPath()
-        return directory(steamapps).flatMap { manifest -> [Game] in
+        let manifests = appID.map { [steamapps.appending(path: "appmanifest_\($0).acf")] } ?? directory(steamapps)
+        return manifests.flatMap { manifest -> [Game] in
             let filename = manifest.lastPathComponent
             guard filename.hasPrefix("appmanifest_"), filename.hasSuffix(".acf"),
                   let state = read(manifest)?["appstate"]?.fields,
@@ -44,7 +47,9 @@ enum SteamLibrary {
             let install = common.appending(path: folder).resolvingSymlinksInPath()
             guard install.deletingLastPathComponent().path == common.path else { return [] }
             let name = state["name"]?.text ?? folder
-            return apps(in: install, below: install, depth: 2).map { Game(appID: id, name: name, app: $0) }
+            return apps(in: install, below: install, depth: 2).map {
+                Game(appID: id, name: name, app: $0, build: state["buildid"]?.text)
+            }
         }
     }
 

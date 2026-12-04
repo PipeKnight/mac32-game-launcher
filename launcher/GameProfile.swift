@@ -10,18 +10,19 @@ enum GameDisplayPolicy: String, Sendable {
 enum GameRuntime: Equatable, Sendable {
     case mac32
     case rosettaSteamHelper(String)
+    case rosettaExecutable(adapter: String)
 
     var requiredArchitecture: String {
         switch self {
         case .mac32: "i386"
-        case .rosettaSteamHelper: "x86_64"
+        case .rosettaSteamHelper, .rosettaExecutable: "x86_64"
         }
     }
 
     var launchLabel: String {
         switch self {
         case .mac32: "mac32 via Rosetta"
-        case .rosettaSteamHelper: "Rosetta"
+        case .rosettaSteamHelper, .rosettaExecutable: "Rosetta"
         }
     }
 }

@@ -116,6 +116,9 @@ cp "$runtime/Mac32.app/Contents/Info.plist" "$helper/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Delete :CFBundleDocumentTypes' "$helper/Contents/Info.plist"
 cp "$runtime/Mac32.app/Contents/MacOS/mac32" "$helper/Contents/MacOS/"
 cp "$lego_loader" "$app/Contents/Helpers/game_loader"
+xcrun clang -target x86_64-apple-macos15.0 -O -dynamiclib \
+    "$scratch/profiles/Besiege/ProfilePaths.c" -o "$app/Contents/Helpers/BesiegeProfilePaths.dylib"
+codesign --force --sign - "$app/Contents/Helpers/BesiegeProfilePaths.dylib"
 for name in libmac32rt libmac32cxx libmac32cxx2 libmac32ios; do
     cp "$runtime/Mac32.app/Contents/MacOS/guest/$name.dylib" "$helper/Contents/MacOS/guest/"
 done
