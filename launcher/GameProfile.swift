@@ -44,10 +44,16 @@ struct GameProfile: Equatable, Sendable {
     var isolatedSteamSaves = false
     var experimental = false
     var runtime: GameRuntime = .mac32
+    var localEdition: String? = nil
 
-    var sessionPrefix: String { steamID ?? bundleID }
-    var helperID: String { "org.pipeknight.macgamecompat.\(steamID.map { "steam\($0)" } ?? "standalone.\(bundleID)")" }
-    var editionLabel: String { "\(steamID.map { "Steam \($0)" } ?? "Standalone") · Mac build \(build)" }
+    var sessionPrefix: String { steamID ?? standaloneID }
+    var helperID: String { "org.pipeknight.macgamecompat.\(steamID.map { "steam\($0)" } ?? "standalone.\(standaloneID)")" }
+    var editionLabel: String { "\(steamID.map { "Steam \($0)" } ?? localEdition ?? "Standalone") · Mac build \(build)" }
+
+    private var standaloneID: String {
+        guard let localEdition else { return bundleID }
+        return "\(bundleID).\(localEdition.lowercased())"
+    }
 }
 
 struct LauncherError: LocalizedError {
@@ -60,6 +66,7 @@ struct GameEdition: Sendable {
     let build: String?
     let unsupportedReason: String?
     var preparation: GamePreparation? = nil
+    var launchProfile: GameProfile? = nil
 }
 
 struct GamePreparation: Equatable, Sendable {
@@ -160,9 +167,12 @@ struct GameIdentity: Sendable {
         if let reason = edition?.unsupportedReason {
             throw LauncherError(reason)
         }
-        guard let profile = GameProfileCatalog.launchable.first(where: {
-                  $0.bundleID == bundleID && $0.version == version && $0.build == build
-              }), architectures.contains(profile.runtime.requiredArchitecture) else {
+        let candidate = edition?.launchProfile ?? GameProfileCatalog.launchable.first {
+            $0.localEdition == nil && $0.bundleID == bundleID && $0.version == version && $0.build == build
+        }
+        guard let profile = candidate,
+              profile.bundleID == bundleID, profile.version == version, profile.build == build,
+              architectures.contains(profile.runtime.requiredArchitecture) else {
             throw LauncherError("There’s no launch profile for this Mac edition.")
         }
         if let requiredSHA256 = profile.requiredSHA256,

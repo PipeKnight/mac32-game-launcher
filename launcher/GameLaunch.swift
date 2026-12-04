@@ -89,6 +89,9 @@ struct PreparedGame: Sendable {
         info["CFBundleName"] = profile.name
         info["CFBundleDisplayName"] = profile.name
         info["LSSupportsGameMode"] = true
+        if GameProfileCatalog.readOnlyDataImage(for: profile, app: identity.app) != nil {
+            info["NSRemovableVolumesUsageDescription"] = "Read the original game data from the mounted disk image."
+        }
         info.removeValue(forKey: "CFBundleDocumentTypes")
         let data = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
         try data.write(to: plist, options: .atomic)
@@ -145,14 +148,16 @@ struct PreparedGame: Sendable {
         environment["MAC32_DISPLAY_MODE_POLICY"] = profile.displayPolicy.rawValue
         environment["SteamAppId"] = profile.steamID
         environment["SteamGameId"] = profile.steamID
-        let saveLock = try profile.isolatedSteamSaves
-            ? isolateSteamSaves(for: process, environment: &environment, profilesDirectory: profilesDirectory)
+        let image = GameProfileCatalog.readOnlyDataImage(for: profile, app: app)
+        let saveLock = try profile.isolatedSteamSaves || image != nil
+            ? isolateSaves(for: process, environment: &environment, profilesDirectory: profilesDirectory)
             : nil
+        let backupDirectory = log.deletingLastPathComponent()
+        let dataVolume = try image.map { try ReadOnlyGameData.mount($0, in: backupDirectory, log: output) }
         process.standardOutput = output
         process.standardError = output
         let log = self.log
         process.terminationHandler = { process in
-            try? saveLock?.close()
             let status = process.terminationStatus
             let result: String
             if process.terminationReason == .uncaughtSignal {
@@ -165,14 +170,20 @@ struct PreparedGame: Sendable {
             if let file = try? FileHandle(forWritingTo: log) {
                 _ = try? file.seekToEnd()
                 try? file.write(contentsOf: Data("\n\(result)\n".utf8))
+                dataVolume?.detach(log: file)
                 try? file.close()
+            } else {
+                dataVolume?.detach(log: .nullDevice)
             }
+            try? saveLock?.close()
             terminated(result)
         }
 
-        let backupDirectory = log.deletingLastPathComponent()
         var changes: [SettingsChange] = []
         do {
+            if let dataVolume {
+                try GameProfileCatalog.setDataVolume(for: profile, at: dataVolume.url, environment: &environment)
+            }
             if saveLock != nil, let home = environment["CFFIXED_USER_HOME"],
                let change = try GameProfileCatalog.prepareIsolatedLaunch(
                 for: profile, app: app, home: URL(fileURLWithPath: home), settings: settings,
@@ -191,13 +202,14 @@ struct PreparedGame: Sendable {
             process.environment = environment
             try process.run()
         } catch {
+            dataVolume?.detach(log: output)
             try SettingsChange.restore(changes)
             throw error
         }
         return process
     }
 
-    private func isolateSteamSaves(
+    private func isolateSaves(
         for process: Process, environment: inout [String: String], profilesDirectory: URL?
     ) throws -> FileHandle {
         let files = FileManager.default
@@ -210,7 +222,9 @@ struct PreparedGame: Sendable {
         let saves = root.appending(path: "Saves", directoryHint: .isDirectory)
         let temporary = log.deletingLastPathComponent().appending(path: "Temporary", directoryHint: .isDirectory)
         let steam = home.appending(path: "Library/Application Support/Steam", directoryHint: .isDirectory)
-        for directory in [saves, temporary, steam, home.appending(path: "Library/Preferences")] {
+        let requiredDirectories = [temporary, home.appending(path: "Library/Preferences")]
+        let steamDirectories = profile.isolatedSteamSaves ? [saves, steam] : []
+        for directory in requiredDirectories + steamDirectories {
             try files.createDirectory(at: directory, withIntermediateDirectories: true,
                                       attributes: [.posixPermissions: 0o700])
         }
@@ -224,23 +238,32 @@ struct PreparedGame: Sendable {
         }
 
         let client = userHome.appending(path: "Library/Application Support/Steam/Steam.AppBundle")
-        let link = steam.appending(path: "Steam.AppBundle")
-        if (try? files.destinationOfSymbolicLink(atPath: link.path)) != client.path {
-            try files.createSymbolicLink(at: link, withDestinationURL: client)
+        if profile.isolatedSteamSaves {
+            let link = steam.appending(path: "Steam.AppBundle")
+            if (try? files.destinationOfSymbolicLink(atPath: link.path)) != client.path {
+                try files.createSymbolicLink(at: link, withDestinationURL: client)
+            }
+            environment["MAC32_LOCAL_STEAM_SAVES"] = saves.path
         }
 
         environment["HOME"] = home.path
         environment["CFFIXED_USER_HOME"] = home.path
         environment["TMPDIR"] = temporary.path
-        environment["MAC32_LOCAL_STEAM_SAVES"] = saves.path
+        let network = profile.isolatedSteamSaves ? """
+            (deny network-outbound (remote ip "*:*"))
+            (allow network-outbound (remote ip "localhost:*"))
+            """ : """
+            (deny network*)
+            (allow network-bind (local tcp "localhost:*"))
+            (allow network-inbound (local tcp "localhost:*"))
+            """
         let sandbox = """
             (version 1) (allow default) (deny file-write*)
              (allow file-write* (subpath (param "PROFILE")) (subpath (param "TEMP")) (literal "/dev/null"))
              (deny file-write* (subpath (param "INSTALL")))
              (deny file-read* (subpath (param "STEAM_USERDATA")))
              (deny mach-lookup (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon"))
-            (deny network-outbound (remote ip "*:*"))
-            (allow network-outbound (remote ip "localhost:*"))
+             \(network)
             """
         // Darwin tmpnam in this runtime uses a short pathname under /tmp.
         // exec preserves the shell PID, so only this game's generated names are writable.
@@ -264,7 +287,7 @@ struct PreparedGame: Sendable {
         let steamUserdata = client.deletingLastPathComponent().appending(path: "userdata")
         let steamUserdataPath = files.fileExists(atPath: steamUserdata.path)
             ? try sandboxPath(steamUserdata)
-            : try sandboxPath(steamUserdata.deletingLastPathComponent()) + "/userdata"
+            : steamUserdata.path
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", launch, "mac32-local-saves", sandbox,
                               "-D", "PROFILE=\(try sandboxPath(root))",
@@ -273,6 +296,101 @@ struct PreparedGame: Sendable {
                               "-D", "STEAM_USERDATA=\(steamUserdataPath)",
                                command.path] + (process.arguments ?? [])
         return lock
+    }
+}
+
+private struct ReadOnlyGameData: Sendable {
+    let url: URL
+    private let ownedDevice: String?
+
+    static func mount(_ image: URL, in directory: URL, log: FileHandle) throws -> Self {
+        let name = image.deletingPathExtension().lastPathComponent
+        func existingMount() throws -> URL? {
+            let info = try diskImageCommand(["info", "-plist"], log: log)
+            let entries = info?["images"] as? [[String: Any]] ?? []
+            for entry in entries where (entry["writeable"] as? Bool) == false {
+                guard let path = entry["image-path"] as? String,
+                      URL(fileURLWithPath: path).resolvingSymlinksInPath().path == image.path else { continue }
+                for entity in entry["system-entities"] as? [[String: Any]] ?? [] {
+                    if let path = entity["mount-point"] as? String,
+                       let mount = readOnlyVolume(at: path), mount.lastPathComponent == name {
+                        return mount
+                    }
+                }
+            }
+            return nil
+        }
+
+        if let found = try existingMount() {
+            try log.write(contentsOf: Data("Using the original read-only game data volume.\n".utf8))
+            return Self(url: found, ownedDevice: nil)
+        }
+        let target = directory.appending(path: name, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+        let result = try diskImageCommand(["attach", "-readonly", "-nobrowse", "-owners", "off",
+                                          "-mountpoint", target.path, "-plist", image.path], log: log)
+        let entities = result?["system-entities"] as? [[String: Any]] ?? []
+        if let mount = readOnlyVolume(at: target.path),
+           let match = entities.first(where: { entity in
+               guard let path = entity["mount-point"] as? String else { return false }
+               return readOnlyVolume(at: path) == mount
+           }), let device = match["dev-entry"] as? String {
+            try? log.write(contentsOf: Data("Mounted the original game data read-only for this session.\n".utf8))
+            return Self(url: mount, ownedDevice: device)
+        }
+        // Another launcher may have mounted this image while attach was starting.
+        if let found = try existingMount() { return Self(url: found, ownedDevice: nil) }
+        throw LauncherError("Couldn’t mount the original game data read-only. See the session log.")
+    }
+
+    func detach(log: FileHandle) {
+        guard let ownedDevice, let fs = Self.fileSystem(at: url.path),
+              fs.device == ownedDevice, fs.mountPoint == url.path else { return }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+        process.arguments = ["detach", url.path]
+        process.standardOutput = log
+        process.standardError = log
+        do {
+            try process.run()
+            process.waitUntilExit()
+        } catch {
+            try? log.write(contentsOf: Data("Couldn’t detach the game data volume.\n".utf8))
+        }
+    }
+
+    private static func readOnlyVolume(at path: String) -> URL? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        let canonicalPath = String(cString: resolved)
+        guard let fs = fileSystem(at: canonicalPath), fs.readOnly, fs.mountPoint == canonicalPath else { return nil }
+        return URL(fileURLWithPath: canonicalPath, isDirectory: true)
+    }
+
+    private static func fileSystem(at path: String) -> (mountPoint: String, device: String, readOnly: Bool)? {
+        var info = statfs()
+        guard statfs(path, &info) == 0 else { return nil }
+        let mount = withUnsafeBytes(of: &info.f_mntonname) {
+            String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        let device = withUnsafeBytes(of: &info.f_mntfromname) {
+            String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        return (mount, device, info.f_flags & UInt32(MNT_RDONLY) != 0)
+    }
+
+    private static func diskImageCommand(_ arguments: [String], log: FileHandle) throws -> [String: Any]? {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+        process.arguments = arguments
+        process.standardOutput = output
+        process.standardError = log
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return nil }
+        return try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
     }
 }
 

@@ -237,7 +237,7 @@ private struct LauncherView: View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Mac32 Game Launcher").font(.largeTitle.weight(.semibold))
-                 Text("Play verified legacy Mac games on Apple silicon.")
+                Text("Play verified legacy Mac games on Apple silicon.")
                     .foregroundStyle(.secondary)
             }
             dropZone

@@ -18,5 +18,7 @@
     <string>15.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>Mac32 Game Launcher reads original game files from mounted disk images.</string>
 </dict>
 </plist>

@@ -116,7 +116,13 @@ enum Smoke {
                                "the catalog offers windowed Play for extracted GRID")
                     if args.count == 4 { try checkGridHelper(identity, profile: profile, launcher: args[3]) }
                 } else {
-                    try expect((try? identity.match()) == nil, "retail GRID stays unsupported")
+                    let profile = try identity.match()
+                    try expect(profile.localEdition == "Boxed" && profile.experimental,
+                               "the boxed edition has its own experimental launch profile")
+                    try expect(!GameProfileCatalog.supported.contains(profile),
+                               "the boxed edition stays outside Supported Games until its launcher passes")
+                    try expect(GameProfileCatalog.readOnlyDataImage(for: profile, app: identity.app) != nil,
+                               "the boxed edition launches from its original disk image")
                 }
                 let draft = GameIdentity.issueURL(for: identity)
                 let body = URLComponents(url: draft, resolvingAgainstBaseURL: false)?.queryItems?
@@ -126,7 +132,7 @@ enum Smoke {
                 print("\(expected) (\(identity.build), \(identity.architectureLabel))")
             }
             try checkOriginalGridStartupSettings()
-            print("Extracted GRID matched; retail GRID rejected; startup preferences and rollback passed.")
+            print("Extracted GRID and experimental boxed GRID matched separately; startup preferences and rollback passed.")
         case "--reject" where args.count > 1:
             for path in args.dropFirst() {
                 let identity = try GameIdentity.read(URL(fileURLWithPath: path))
