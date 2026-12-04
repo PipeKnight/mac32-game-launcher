@@ -99,9 +99,9 @@ struct PreparedGame: Sendable {
             try files.createDirectory(at: binaries, withIntermediateDirectories: true)
             let binary = binaries.appending(path: "game_loader")
             try files.copyItem(at: source, to: binary)
-            let info = ["CFBundleIdentifier": profile.helperID, "CFBundleName": profile.name,
+            let info: [String: Any] = ["CFBundleIdentifier": profile.helperID, "CFBundleName": profile.name,
                         "CFBundleExecutable": "game_loader", "CFBundlePackageType": "APPL",
-                        "CFBundleVersion": profile.build]
+                        "CFBundleVersion": profile.build, "NSHighResolutionCapable": false]
             let plist = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
             try plist.write(to: contents.appending(path: "Info.plist"), options: .atomic)
             try sign(["--force", "--sign", "-", helper.path], output: output, component: "32-bit Ports game helper")

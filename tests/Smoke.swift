@@ -26,9 +26,9 @@ enum Smoke {
                 let saga = games.filter { $0.appID == "32440" }.compactMap { game in
                     try? GameIdentity.read(game.app).match()
                 }
-                try expect(saga.contains { $0.experimental && $0.isolatedSteamSaves },
-                           "discovered Saga selects its experimental profile with isolated saves")
-                print("Found \(games.count) Mac bundles; GRID 2 matched its verified profile and Saga its experimental Play profile.")
+                try expect(saga.contains { GameProfileCatalog.supported.contains($0) && $0.isolatedSteamSaves },
+                           "discovered Saga selects its verified profile with isolated saves")
+                print("Found \(games.count) Mac bundles; GRID 2 and Saga matched their verified profiles.")
             }
         case "--runtime-payload" where args.count == 4:
             let manifest = URL(fileURLWithPath: args[3])
@@ -117,10 +117,10 @@ enum Smoke {
                     if args.count == 4 { try checkGridHelper(identity, profile: profile, launcher: args[3]) }
                 } else {
                     let profile = try identity.match()
-                    try expect(profile.localEdition == "Boxed" && profile.experimental,
-                               "the boxed edition has its own experimental launch profile")
-                    try expect(!GameProfileCatalog.supported.contains(profile),
-                               "the boxed edition stays outside Supported Games until its launcher passes")
+                    try expect(profile == OriginalGridBoxedProfile.edition,
+                               "the boxed edition has its own launch profile")
+                    try expect(GameProfileCatalog.supported.contains(profile),
+                               "Supported Games includes the verified boxed edition")
                     try expect(GameProfileCatalog.readOnlyDataImage(for: profile, app: identity.app) != nil,
                                "the boxed edition launches from its original disk image")
                 }
