@@ -94,7 +94,7 @@ enum Smoke {
             let profile = try identity.match()
             try expect(profile.steamID == "321040" && profile.build == "92701.18470.3", "DiRT 3 Steam Mac profile")
             try expect(profile.environment["MAC32_DIRT3_WINDOW_MODE"] == "fullscreen",
-                       "DiRT 3 starts fullscreen unless the window switch or preset is selected")
+                       "DiRT 3 defaults to fullscreen")
             try checkDirt3Settings(identity, profile: profile, source: URL(fileURLWithPath: args[2]))
         case "--grid-editions" where args.count == 3 || args.count == 4:
             let editions = ["GRID · Extracted-data edition", "GRID · Retail disk-image edition"]
@@ -112,8 +112,8 @@ enum Smoke {
                                                         "MAC32_KEEP_SYSTEM_CURSOR": "1"],
                                 "extracted GRID receives the qualified runtime settings")
                     let options = GameProfileCatalog.settings(for: profile, screenSize: nil)
-                    try expect(options.filter(\.selectedByDefault).map(\.id) == ["windowed"],
-                               "the catalog offers windowed Play for extracted GRID")
+                    try expect(options.map(\.id) == ["windowed"] && !options[0].selectedByDefault,
+                               "the catalog offers optional windowed Play for extracted GRID")
                     if args.count == 4 { try checkGridHelper(identity, profile: profile, launcher: args[3]) }
                 } else {
                     let profile = try identity.match()
@@ -193,6 +193,18 @@ enum Smoke {
         default:
             try checkSettings()
             try checkRecommendedGridSettings()
+            for profile in GameProfileCatalog.launchable {
+                let windowOptions = GameProfileCatalog.settings(for: profile, screenSize: nil)
+                    .filter { $0.id == GameSetting.windowed.id }
+                try expect(windowOptions.count == 1 && !windowOptions[0].selectedByDefault
+                           && windowOptions[0].unavailableReason == nil,
+                           "\(profile.name) has one unchecked display toggle")
+            }
+            var display = Dirt3Profile.steam.environment
+            GameProfileCatalog.configureDisplay(for: Dirt3Profile.steam, windowed: true, environment: &display)
+            try expect(display["MAC32_DIRT3_WINDOW_MODE"] == "windowed", "DiRT 3 inherits the checkbox")
+            GameProfileCatalog.configureDisplay(for: Dirt3Profile.steam, windowed: false, environment: &display)
+            try expect(display["MAC32_DIRT3_WINDOW_MODE"] == "fullscreen", "DiRT 3 can return to fullscreen")
             for path in args {
                 let identity = try GameIdentity.read(URL(fileURLWithPath: path))
                 let profile = try identity.match()
@@ -373,18 +385,7 @@ enum Smoke {
         }
         let repeated = try OriginalGridSettings.disableStartupUpdate(in: settings, backupDirectory: directory)
         try expect(repeated == nil, "startup preparation needs no write once the updater is off")
-        let windowOption = OriginalGridSettings.windowOption(in: settings)
-        try expect(windowOption.selectedByDefault, "extracted GRID defaults to windowed")
-        guard let windowChange = try windowOption.apply(directory) else {
-            throw LauncherError("Smoke check failed: extracted GRID window setting did not change preferences")
-        }
-        let windowed = try XMLDocument(contentsOf: file)
-        for (name, value) in ["FullScreen": "0", "SUCheckAtStartup": "0", "ScreenW": "1280"] {
-            let entries = try windowed.nodes(forXPath: "\(startup)/value[@name='\(name)']")
-            try expect(entries.count == 1 && entries.first?.stringValue == value, "windowed GRID preference \(name)")
-        }
-        try expect(try windowOption.apply(directory) == nil, "windowed GRID preference needs no repeat write")
-        try SettingsChange.restore([change, windowChange])
+        try SettingsChange.restore([change])
         let restored = try Data(contentsOf: file)
         try expect(restored == original, "failed launch rolls back existing preferences")
     }
@@ -468,9 +469,9 @@ enum Smoke {
 
         let options = Dirt3Profile.settings(screenSize: size, settingsDirectory: directory)
         let offered = GameProfileCatalog.settings(for: profile, screenSize: size)
-        try expect(options.map(\.label) == offered.map(\.label) &&
-                   offered.filter(\.selectedByDefault).map(\.id) == ["skip-videos", "windowed"],
-                   "catalog supplies the four DiRT 3 controls with video skip and windowing initially checked")
+        try expect(([GameSetting.windowed] + options).map(\.label) == offered.map(\.label) &&
+                   offered.filter(\.selectedByDefault).map(\.id) == ["skip-videos"],
+                   "catalog supplies the four DiRT 3 controls with only video skip initially checked")
         let wrongSize = Dirt3Profile.settings(screenSize: CGSize(width: 1280, height: 720), settingsDirectory: directory)
         try expect(wrongSize.first(where: { $0.id == "recommended" })?.unavailableReason != nil,
                    "the Retina preset is disabled at a different desktop size")
@@ -504,11 +505,16 @@ enum Smoke {
         let process = try game.start(settings: options) { _ in }
         process.waitUntilExit()
         let result = try String(contentsOf: log, encoding: .utf8)
-        try expect(process.terminationStatus == 0 && result.contains("DiRT 3 launch environment: 321040 321040 1 1 windowed 1"),
-                   "Play passes the exact storefront and selected option variables")
+        try expect(process.terminationStatus == 0 && result.contains("DiRT 3 launch environment: 321040 321040 1 1 fullscreen 1"),
+                   "the Retina preset preserves the default fullscreen choice")
+        let windowed = try game.start(settings: [.windowed] + options) { _ in }
+        windowed.waitUntilExit()
+        try expect(windowed.terminationStatus == 0 &&
+                   (try String(contentsOf: log, encoding: .utf8)).contains("DiRT 3 launch environment: 321040 321040 1 1 windowed 1"),
+                   "the checked window setting takes priority over the Retina preset")
 
         let updated = try XMLDocument(contentsOf: settingsFile)
-        let expected = ["ScreenW": "1512", "ScreenH": "982", "FullScreen": "0", "vehicles": "medium", "shadows": "low",
+        let expected = ["ScreenW": "1512", "ScreenH": "982", "FullScreen": "1", "vehicles": "medium", "shadows": "low",
                         "skidmarks": "off", "SeenSpecificationAlertUUIDSettingsClass1GB": "1"]
         for (name, value) in expected {
             let entries = try updated.nodes(forXPath: "\(settingsPath)[@name='\(name)']")
@@ -523,7 +529,7 @@ enum Smoke {
         let repeated = try options.first(where: { $0.id == "recommended" })?.apply(directory)
         try expect(repeated == nil, "reapplying the DiRT 3 preset needs no write")
         print("Matched DiRT 3 Steam 321040 (92701.18470.3); clean profile, Play options and launch-failure rollback passed.")
-        print("Preset: 1512 × 982 windowed; shadows Low; Distant Vehicles Medium; MSAA off.")
+        print("Preset: 1512 × 982; shadows Low; Distant Vehicles Medium; MSAA off.")
     }
 
     static func checkRecommendedGridSettings() throws {
@@ -552,17 +558,17 @@ enum Smoke {
             """.utf8)
         let retinaSize = CGSize(width: 1512, height: 982)
         let uninitialized = GridSettings.options(screenSize: retinaSize, settingsDirectory: directory)
-        try expect(uninitialized.count == 2 && uninitialized.allSatisfy { $0.unavailableReason != nil && !$0.selectedByDefault },
-                   "the Retina preset and window setting require an initialized GRID 2 profile")
+        try expect(uninitialized.count == 1 && uninitialized[0].unavailableReason != nil,
+                   "only the Retina preset requires an initialized GRID 2 profile")
         try original.write(to: file)
         let unavailable = GridSettings.options(screenSize: nil, settingsDirectory: directory)
         try expect(unavailable.first(where: { $0.id == "recommended" })?.unavailableReason != nil,
                    "the preset is disabled when the display is not qualified")
         let options = GridSettings.options(screenSize: retinaSize, settingsDirectory: directory)
-        try expect(options.map(\.id) == ["recommended", "windowed"] &&
+        try expect(options.map(\.id) == ["recommended"] &&
                    options.allSatisfy { $0.unavailableReason == nil } &&
-                   options.filter(\.selectedByDefault).map(\.id) == ["windowed"],
-                   "the initialized profile defaults to windowed and offers the Retina preset separately")
+                   options.filter(\.selectedByDefault).isEmpty,
+                   "the initialized profile offers a separate optional Retina preset")
         guard let change = try options[0].apply(directory) else {
             throw LauncherError("Smoke check failed: GRID 2 preset did not change the profile")
         }
@@ -570,7 +576,7 @@ enum Smoke {
         try expect(backup == original, "original GRID 2 preferences backed up byte for byte")
         let xml = try XMLDocument(contentsOf: file)
         for (name, value) in [
-            "ScreenW": "1512", "ScreenH": "982", "FullScreen": "1", "FSAALevel": "2",
+            "ScreenW": "1512", "ScreenH": "982", "FullScreen": "0", "FSAALevel": "2",
             "Cloth": "low", "Water": "low", "PauseOnSuspend": "1",
         ] {
             let entries = try xml.nodes(forXPath: "//value[@name='\(name)']")
@@ -578,16 +584,8 @@ enum Smoke {
         }
         let repeatChange = try GridSettings.applyRecommendation(in: file, backupDirectory: directory)
         try expect(repeatChange == nil, "GRID 2 recommendation reapplies without a write")
-        guard let windowChange = try options[1].apply(directory) else {
-            throw LauncherError("Smoke check failed: GRID 2 window setting did not change the preset")
-        }
-        let windowXML = try XMLDocument(contentsOf: file)
-        let windowMode = try windowXML.nodes(forXPath: "//value[@name='FullScreen']").first?.stringValue
-        let windowAA = try windowXML.nodes(forXPath: "//value[@name='FSAALevel']").first?.stringValue
-        try expect(windowMode == "0" && windowAA == "2", "window setting overrides only fullscreen")
-        try expect(try options[1].apply(directory) == nil, "window setting reapplies without a write")
-        try SettingsChange.restore([change, windowChange])
+        try SettingsChange.restore([change])
         let restored = try Data(contentsOf: file)
-        try expect(restored == original, "failed launch can restore original GRID 2 preferences after both options")
+        try expect(restored == original, "failed launch can restore original GRID 2 preferences")
     }
 }

@@ -1,6 +1,12 @@
 import Foundation
 
 struct GameSetting: Identifiable {
+    static var windowed: Self { Self(id: "windowed", label: "Run in a window") }
+
+    static func isWindowed(_ settings: [Self]) -> Bool {
+        settings.contains { $0.id == windowed.id }
+    }
+
     let id: String
     let label: String
     let unavailableReason: String?
@@ -173,6 +179,8 @@ struct PreparedGame: Sendable {
         process.currentDirectoryURL = app.deletingLastPathComponent()
         let backupDirectory = log.deletingLastPathComponent()
         let temporary = backupDirectory.appending(path: "Temporary", directoryHint: .isDirectory)
+        let windowed = GameSetting.isWindowed(settings)
+        try output.write(contentsOf: Data("Requested display mode: \(windowed ? "windowed" : "fullscreen")\n".utf8))
         switch profile.runtime {
         case .nativeDataEngine:
             process.executableURL = executable
@@ -187,7 +195,8 @@ struct PreparedGame: Sendable {
             )
         case .rosettaSteamHelper:
             process.executableURL = URL(fileURLWithPath: "/usr/bin/arch")
-            process.arguments = ["-x86_64", executable.path, "\(app.lastPathComponent)/Contents/MacOS/\(profile.executable)"]
+            process.arguments = ["-x86_64", executable.path, "\(app.lastPathComponent)/Contents/MacOS/\(profile.executable)"] +
+                GameProfileCatalog.rosettaArguments(for: profile, settings: settings)
         case .rosettaExecutable:
             guard let rosettaAdapter else { throw LauncherError("The bundled Rosetta adapter is missing.") }
             process.executableURL = URL(fileURLWithPath: "/usr/bin/arch")
@@ -206,6 +215,8 @@ struct PreparedGame: Sendable {
             environment.merge(setting.environment, uniquingKeysWith: { _, selected in selected })
         }
         environment["MAC32_DISPLAY_MODE_POLICY"] = profile.displayPolicy.rawValue
+        environment["MAC32_GAME_DISPLAY_MODE"] = windowed ? "windowed" : "fullscreen"
+        GameProfileCatalog.configureDisplay(for: profile, windowed: windowed, environment: &environment)
         environment["SteamAppId"] = profile.steamID
         environment["SteamGameId"] = profile.steamID
         let image = GameProfileCatalog.readOnlyDataImage(for: profile, app: app)
