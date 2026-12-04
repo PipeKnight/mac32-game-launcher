@@ -138,13 +138,17 @@ struct PreparedGame: Sendable {
 
         let process = Process()
         process.currentDirectoryURL = app.deletingLastPathComponent()
+        let backupDirectory = log.deletingLastPathComponent()
+        let temporary = backupDirectory.appending(path: "Temporary", directoryHint: .isDirectory)
         switch profile.runtime {
         case .mac32:
             process.executableURL = executable
-            let libraries = ["Frameworks", "Resources", "MacOS"].flatMap {
+            let libraries = GameProfileCatalog.mac32LibraryDirectories(for: profile).flatMap {
                 ["-L", app.appending(path: "Contents/\($0)").path]
             }
-            process.arguments = ["-v"] + libraries + [app.path]
+            process.arguments = ["-v"] + libraries + [app.path] + GameProfileCatalog.mac32GuestArguments(
+                for: profile, settings: settings, temporaryDirectory: temporary
+            )
         case .rosettaSteamHelper:
             process.executableURL = URL(fileURLWithPath: "/usr/bin/arch")
             process.arguments = ["-x86_64", executable.path, "\(app.lastPathComponent)/Contents/MacOS/\(profile.executable)"]
@@ -163,10 +167,9 @@ struct PreparedGame: Sendable {
         environment["SteamAppId"] = profile.steamID
         environment["SteamGameId"] = profile.steamID
         let image = GameProfileCatalog.readOnlyDataImage(for: profile, app: app)
-        let saveLock = try profile.isolatedSteamSaves || image != nil
-            ? isolateSaves(for: process, environment: &environment, profilesDirectory: profilesDirectory)
+        let saveLock = try profile.isolatedSteamSaves || profile.isolatedOfflineSaves || image != nil
+            ? isolateSaves(for: process, environment: &environment, profilesDirectory: profilesDirectory, temporary: temporary)
             : nil
-        let backupDirectory = log.deletingLastPathComponent()
         let dataVolume = try image.map { try ReadOnlyGameData.mount($0, in: backupDirectory, log: output) }
         process.standardOutput = output
         process.standardError = output
@@ -224,7 +227,7 @@ struct PreparedGame: Sendable {
     }
 
     private func isolateSaves(
-        for process: Process, environment: inout [String: String], profilesDirectory: URL?
+        for process: Process, environment: inout [String: String], profilesDirectory: URL?, temporary: URL
     ) throws -> FileHandle {
         let files = FileManager.default
         let userHome = files.homeDirectoryForCurrentUser
@@ -234,7 +237,6 @@ struct PreparedGame: Sendable {
             .appending(path: profile.sessionPrefix, directoryHint: .isDirectory)
         let home = root.appending(path: "Home", directoryHint: .isDirectory)
         let saves = root.appending(path: "Saves", directoryHint: .isDirectory)
-        let temporary = log.deletingLastPathComponent().appending(path: "Temporary", directoryHint: .isDirectory)
         let steam = home.appending(path: "Library/Application Support/Steam", directoryHint: .isDirectory)
         let requiredDirectories = [temporary, home.appending(path: "Library/Preferences")]
         let steamDirectories = profile.isolatedSteamSaves ? [saves, steam] : []
@@ -263,14 +265,24 @@ struct PreparedGame: Sendable {
         environment["HOME"] = home.path
         environment["CFFIXED_USER_HOME"] = home.path
         environment["TMPDIR"] = temporary.path
-        let network = profile.isolatedSteamSaves ? """
+        let network: String
+        if profile.isolatedOfflineSaves {
+            network = #"""
+                (deny network*)
+                (deny mach-lookup (global-name-regex #"[sS][tT][eE][aA][mM]"))
+                """#
+        } else if profile.isolatedSteamSaves {
+            network = """
             (deny network-outbound (remote ip "*:*"))
             (allow network-outbound (remote ip "localhost:*"))
-            """ : """
+            """
+        } else {
+            network = """
             (deny network*)
             (allow network-bind (local tcp "localhost:*"))
             (allow network-inbound (local tcp "localhost:*"))
             """
+        }
         let sandbox = """
             (version 1) (allow default) (deny file-write*)
              (allow file-write* (subpath (param "PROFILE")) (subpath (param "TEMP")) (literal "/dev/null"))

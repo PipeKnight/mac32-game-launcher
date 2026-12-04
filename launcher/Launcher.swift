@@ -343,7 +343,7 @@ private struct LauncherView: View {
                 }
             }
             HStack {
-                if profile.steamID != nil {
+                if profile.steamID != nil && !profile.isolatedOfflineSaves {
                     Text("Keep Steam open and signed in.").foregroundStyle(.secondary)
                 }
                 Spacer()

@@ -43,6 +43,7 @@ struct GameProfile: Equatable, Sendable {
     var freshHelper = false
     var displayPolicy: GameDisplayPolicy = .native
     var isolatedSteamSaves = false
+    var isolatedOfflineSaves = false
     var experimental = false
     var runtime: GameRuntime = .mac32
     var localEdition: String? = nil
