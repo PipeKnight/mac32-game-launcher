@@ -51,10 +51,15 @@ struct GameProfile: Equatable, Sendable {
     var experimental = false
     var runtime: GameRuntime = .mac32
     var localEdition: String? = nil
+    var steamBuild: String? = nil
 
     var sessionPrefix: String { steamID ?? standaloneID }
     var helperID: String { "org.pipeknight.macgamecompat.\(steamID.map { "steam\($0)" } ?? "standalone.\(standaloneID)")" }
-    var editionLabel: String { "\(steamID.map { "Steam \($0)" } ?? localEdition ?? "Standalone") · Mac build \(build)" }
+    var editionLabel: String {
+        let edition = steamID.map { "Steam \($0)" } ?? localEdition ?? "Standalone"
+        let steamBuildLabel = steamBuild.map { " / \($0)" } ?? ""
+        return "\(edition)\(steamBuildLabel) · Mac build \(build)"
+    }
 
     private var standaloneID: String {
         guard let localEdition else { return bundleID }
