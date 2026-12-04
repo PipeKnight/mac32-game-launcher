@@ -67,6 +67,17 @@ struct PreparedGame: Sendable {
         let output = try FileHandle(forWritingTo: log, creatingWith: "Game: \(profile.name) (\(profile.editionLabel))\n")
         defer { try? output.close() }
 
+        if profile.runtime == .nativeDataEngine {
+            let binaries = try GameProfileCatalog.nativeDataBinaries(for: profile)
+            for binary in binaries {
+                guard GameIdentity.architectures(of: binary).contains("arm64") else {
+                    throw LauncherError("The local native engine is missing an Apple silicon component.")
+                }
+                try sign(["--verify", "--strict", binary.path], output: output, component: "native engine component")
+            }
+            guard let executable = binaries.first else { throw LauncherError("The local native engine is missing.") }
+            return Self(executable: executable, app: identity.app, profile: profile, log: log)
+        }
         if case .rosettaSteamHelper(let name) = profile.runtime {
             let helper = try GameIdentity.binaryURL(in: identity.app, named: name)
             try output.write(contentsOf: Data("Runtime: Rosetta with the original Steam helper\n".utf8))
@@ -141,6 +152,9 @@ struct PreparedGame: Sendable {
         let backupDirectory = log.deletingLastPathComponent()
         let temporary = backupDirectory.appending(path: "Temporary", directoryHint: .isDirectory)
         switch profile.runtime {
+        case .nativeDataEngine:
+            process.executableURL = executable
+            process.arguments = GameProfileCatalog.nativeDataArguments(for: profile, settings: settings)
         case .mac32:
             process.executableURL = executable
             let libraries = GameProfileCatalog.mac32LibraryDirectories(for: profile).flatMap {
@@ -206,6 +220,12 @@ struct PreparedGame: Sendable {
                 for: profile, app: app, home: URL(fileURLWithPath: home), settings: settings,
                 environment: &environment, backupDirectory: backupDirectory) {
                 changes.append(change)
+            }
+            if profile.runtime == .nativeDataEngine, let home = environment["CFFIXED_USER_HOME"] {
+                try GameProfileCatalog.configureNativeDataLaunch(
+                    for: profile, app: app, home: URL(fileURLWithPath: home),
+                    process: process, environment: &environment
+                )
             }
             if let change = try GameProfileCatalog.prepareLaunch(for: profile, backupDirectory: backupDirectory) {
                 changes.append(change)

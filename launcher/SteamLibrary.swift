@@ -47,6 +47,9 @@ enum SteamLibrary {
             let install = common.appending(path: folder).resolvingSymlinksInPath()
             guard install.deletingLastPathComponent().path == common.path else { return [] }
             let name = state["name"]?.text ?? folder
+            if let data = GameProfileCatalog.dataGameSelection(in: install, steamID: id) {
+                return [Game(appID: id, name: name, app: data, build: state["buildid"]?.text)]
+            }
             return apps(in: install, below: install, depth: 2).map {
                 Game(appID: id, name: name, app: $0, build: state["buildid"]?.text)
             }

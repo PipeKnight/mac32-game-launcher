@@ -52,7 +52,7 @@ final class LauncherModel {
         guard !busy else { return }
         let panel = NSOpenPanel()
         panel.title = "Choose a Mac Game"
-        panel.message = "Select a game’s .app in its original installation."
+        panel.message = "Select the original game’s .app. For Half-Life or Counter-Strike, select its liblist.gam or use Installed Steam Games."
         panel.prompt = "Choose Game"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false

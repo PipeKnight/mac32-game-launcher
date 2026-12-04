@@ -9,12 +9,13 @@ enum GameDisplayPolicy: String, Sendable {
 
 enum GameRuntime: Equatable, Sendable {
     case mac32
+    case nativeDataEngine
     case rosettaSteamHelper(String)
     case rosettaExecutable(adapter: String)
 
     var requiredArchitecture: String {
         switch self {
-        case .mac32: "i386"
+        case .mac32, .nativeDataEngine: "i386"
         case .rosettaSteamHelper, .rosettaExecutable: "x86_64"
         }
     }
@@ -22,6 +23,7 @@ enum GameRuntime: Equatable, Sendable {
     var launchLabel: String {
         switch self {
         case .mac32: "mac32 via Rosetta"
+        case .nativeDataEngine: "Native Apple silicon"
         case .rosettaSteamHelper, .rosettaExecutable: "Rosetta"
         }
     }
@@ -97,6 +99,7 @@ struct GameIdentity: Sendable {
             throw LauncherError("Choose a game installed on this Mac.")
         }
         let url = selection.standardizedFileURL
+        if let identity = try GameProfileCatalog.dataGameIdentity(for: url) { return identity }
         let directory = url.deletingLastPathComponent()
         let contents = directory.deletingLastPathComponent()
         let selectedBundle = url.pathExtension.lowercased() == "app"
