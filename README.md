@@ -42,6 +42,7 @@ Run `./xash3d -game valve` from the generated `Half-Life Native` directory. The 
 | GRID 2 (`44350`) | `1.0 (60249.16319)` | Finished an offline event, quit from the menu and reloaded the Steam profile. |
 | Borderlands: The Pre-Sequel (`261640`) | `1.0.7 (133511)` | Played **Welcome to Helios**, used **Save and Quit**, and reloaded the mission checkpoint. |
 | Colin McRae Rally (`287340`) | Unity `4.3.4f1` | Finished **Australia Stage 1** offline in a Ford Focus, 16th at `07:06.79`. After a normal quit, **Championship → Resume** restored the standings and time in a fresh process. |
+| Sid Meier’s Civilization IV (Steam `34440`) | Mac `1.74`, Steam build `494450` | **Play** starts fullscreen at the current desktop resolution. The `4000 BC` save was restored in a fresh process; menu exit, digital audio and windowed mode were also verified. |
 
 The launcher identifies the original GRID’s retail disk-image and extracted-data editions separately from Steam GRID 2, even when the `.app` has been renamed. The extracted-data build opens Feral’s original options window. The retail edition still needs a verified DVD or online activation path. GRID, GRID 2 and Colin currently retain executable fingerprint checks for their compatibility patches. Borderlands uses verified release metadata and checks that the original companion executable and Steam library both have i386 slices.
 
@@ -79,6 +80,8 @@ bash build.sh
 ```
 
 The script pins mac32, LLVM and the shared patches from DiRT 3 v0.5.2, then applies the compatibility runtime patches in `patches/series` and `RuntimePatches` from the pinned profiles. It builds the 32-bit Ports loader at the profile catalog's `Legosaga/loader-revision`, runs mac32's self-test, and verifies the signed local `.app` under `build/`. Set `MAC32_LLVM_SOURCE` to reuse a clean LLVM 17.0.6 checkout, or `MAC32_LEGO_SOURCE` to reuse a 32-bit Ports Git checkout that contains the pinned commit.
+
+For Civilization IV, set `MAC32_CIV4_RUNTIME` to the `Mac32.app` produced by `mac-game-compatibility/build-runtime.sh` with `mac32-civ4-launcher-profile.patch`, and `MAC32_CIV4_PYTHON_IMAGE` to the [Python.org 2.6.6 i386/PPC installer image](https://www.python.org/downloads/release/python-266/). The build checks the image digest, extracts the required guest framework files without running the installer, and signs the separate game runtime.
 
 The mac32 runtime retains its upstream GPL-3.0-or-later license; its source, patch references and third-party notices are available from the pinned build inputs. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
 

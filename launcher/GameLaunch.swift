@@ -187,9 +187,11 @@ struct PreparedGame: Sendable {
             process.arguments = GameProfileCatalog.nativeDataArguments(for: profile, settings: settings)
         case .mac32:
             process.executableURL = executable
-            let libraries = GameProfileCatalog.mac32LibraryDirectories(for: profile).flatMap {
-                ["-L", app.appending(path: "Contents/\($0)").path]
+            let bundledLibraries = try GameProfileCatalog.mac32ExtraLibraryDirectories(for: profile)
+            let gameLibraries = GameProfileCatalog.mac32LibraryDirectories(for: profile).map {
+                app.appending(path: "Contents/\($0)")
             }
+            let libraries = (bundledLibraries + gameLibraries).flatMap { ["-L", $0.path] }
             process.arguments = ["-v"] + libraries + [app.path] + GameProfileCatalog.mac32GuestArguments(
                 for: profile, settings: settings, temporaryDirectory: temporary
             )

@@ -37,6 +37,10 @@ dirt3="$scratch/dirt3"
 upstream=dcfed5b9ad1ca1356bddd39ac6a26e564d536c28
 dirt3_revision=232005311a2a649c0ed15803af487bce6b72316b
 llvm_revision=6009708b4367171ccdbf4b5905cb6a803753fe18
+if [[ -z "${MAC32_CIV4_RUNTIME:-}" || -z "${MAC32_CIV4_PYTHON_IMAGE:-}" ]]; then
+    printf 'Set MAC32_CIV4_RUNTIME to the compatibility build’s Mac32.app and MAC32_CIV4_PYTHON_IMAGE to the Python.org 2.6.6 installer image.\n' >&2
+    exit 2
+fi
 
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 export LLVM="$scratch/llvm-project"
@@ -126,6 +130,9 @@ for name in libmac32rt libmac32cxx libmac32cxx2 libmac32ios; do
     cp "$runtime/Mac32.app/Contents/MacOS/guest/$name.dylib" "$helper/Contents/MacOS/guest/"
 done
 cp "$project/launcher/runtime.entitlements" "$resources/"
+bash "$scratch/profiles/CivilizationIV/stage-runtime.sh" \
+    "$MAC32_CIV4_RUNTIME" "$MAC32_CIV4_PYTHON_IMAGE" "$resources/CivilizationIV" \
+    "$resources/runtime.entitlements" "$upstream" "$scratch"
 cp -R "$scratch/profiles/ShadowrunReturns" "$resources/"
 cp -R "$scratch/profiles/Legosaga" "$resources/"
 cp -R "$scratch/profiles/HalfLife" "$resources/"
