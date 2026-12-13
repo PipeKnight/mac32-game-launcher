@@ -48,6 +48,8 @@ struct GameProfile: Equatable, Sendable {
     var displayPolicy: GameDisplayPolicy = .native
     var isolatedSteamSaves = false
     var isolatedOfflineSaves = false
+    // Older Unity players save through the signed helper's CFPreferences domain.
+    var usesHelperPreferences = false
     var experimental = false
     var runtime: GameRuntime = .mac32
     var localEdition: String? = nil

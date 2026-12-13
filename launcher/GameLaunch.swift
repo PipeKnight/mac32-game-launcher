@@ -361,15 +361,17 @@ struct PreparedGame: Sendable {
         // These Steam games may try to relaunch the unwrapped game on connection failure.
         let isolatedRelaunch = [
             PixelHeroesProfile.steam, ConditionZeroProfile.steam, TitanSoulsProfile.steam,
-            ASAMUProfile.steam, PikunikuProfile.steam,
+            ASAMUProfile.steam, PikunikuProfile.steam, GameProfileCatalog.thomasWasAlone,
         ].contains(profile)
         let relaunch = isolatedRelaunch ? #"(deny process-exec (literal "/usr/bin/open"))"# : ""
+        let preferences = profile.usesHelperPreferences ? "" :
+            #"(deny mach-lookup (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon"))"#
         let sandbox = """
             (version 1) (allow default) (deny file-write*)
              (allow file-write* (subpath (param "PROFILE")) (subpath (param "TEMP")) (literal "/dev/null"))
              (deny file-write* (subpath (param "INSTALL")))
              (deny file-read* (subpath (param "STEAM_USERDATA")))
-             (deny mach-lookup (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon"))
+             \(preferences)
              \(network)
              \(relaunch)
             """
