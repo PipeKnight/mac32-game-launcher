@@ -361,7 +361,7 @@ struct PreparedGame: Sendable {
         // These Steam games may try to relaunch the unwrapped game on connection failure.
         let isolatedRelaunch = [
             PixelHeroesProfile.steam, ConditionZeroProfile.steam, TitanSoulsProfile.steam,
-            ASAMUProfile.steam, PikunikuProfile.steam, GameProfileCatalog.thomasWasAlone,
+            ASAMUProfile.steam, PikunikuProfile.steam, GreatPerhapsProfile.steam, GameProfileCatalog.thomasWasAlone,
         ].contains(profile)
         let relaunch = isolatedRelaunch ? #"(deny process-exec (literal "/usr/bin/open"))"# : ""
         let preferences = profile.usesHelperPreferences ? "" :
