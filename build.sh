@@ -134,6 +134,10 @@ codesign --force --sign - "$app/Contents/Helpers/PixelHeroesProfilePaths.dylib"
 xcrun clang -target x86_64-apple-macos15.0 -O -dynamiclib -Wl,-undefined,dynamic_lookup \
     "$scratch/profiles/TitanSouls/ProfilePaths.c" -o "$app/Contents/Helpers/TitanSoulsProfilePaths.dylib"
 codesign --force --sign - "$app/Contents/Helpers/TitanSoulsProfilePaths.dylib"
+xcrun clang -target x86_64-apple-macos15.0 -O -dynamiclib -Wl,-undefined,dynamic_lookup -framework OpenGL \
+    "$scratch/profiles/ASAMU/ProfilePaths.c" "$scratch/profiles/ASAMU/SDLCompatibility.c" \
+    -o "$app/Contents/Helpers/ASAMUCompatibility.dylib"
+codesign --force --sign - "$app/Contents/Helpers/ASAMUCompatibility.dylib"
 for name in libmac32rt libmac32cxx libmac32cxx2 libmac32ios; do
     cp "$runtime/Mac32.app/Contents/MacOS/guest/$name.dylib" "$helper/Contents/MacOS/guest/"
 done

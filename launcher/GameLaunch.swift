@@ -337,7 +337,7 @@ struct PreparedGame: Sendable {
         environment["CFFIXED_USER_HOME"] = home.path
         environment["TMPDIR"] = temporary.path
         let network: String
-        if profile == ConditionZeroProfile.steam {
+        if profile == ConditionZeroProfile.steam || profile == ASAMUProfile.steam {
             network = """
                 (deny network*)
                 (allow network-outbound (remote ip "localhost:*"))
@@ -362,7 +362,7 @@ struct PreparedGame: Sendable {
             """
         }
         // These Steam games may try to relaunch the unwrapped game on connection failure.
-        let isolatedRelaunch = [PixelHeroesProfile.steam, ConditionZeroProfile.steam, TitanSoulsProfile.steam]
+        let isolatedRelaunch = [PixelHeroesProfile.steam, ConditionZeroProfile.steam, TitanSoulsProfile.steam, ASAMUProfile.steam]
             .contains(profile)
         let relaunch = isolatedRelaunch ? #"(deny process-exec (literal "/usr/bin/open"))"# : ""
         let sandbox = """
