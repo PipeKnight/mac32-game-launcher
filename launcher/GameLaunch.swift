@@ -198,12 +198,12 @@ struct PreparedGame: Sendable {
         case .rosettaSteamHelper:
             process.executableURL = URL(fileURLWithPath: "/usr/bin/arch")
             process.arguments = ["-x86_64", executable.path, "\(app.lastPathComponent)/Contents/MacOS/\(profile.executable)"] +
-                GameProfileCatalog.rosettaArguments(for: profile, settings: settings)
+                GameProfileCatalog.rosettaArguments(for: profile, settings: settings, temporaryDirectory: temporary)
         case .rosettaExecutable:
             guard let rosettaAdapter else { throw LauncherError("The bundled Rosetta adapter is missing.") }
             process.executableURL = URL(fileURLWithPath: "/usr/bin/arch")
             process.arguments = ["-x86_64", "/usr/bin/env", "DYLD_INSERT_LIBRARIES=\(rosettaAdapter.path)", executable.path] +
-                GameProfileCatalog.rosettaArguments(for: profile, settings: settings)
+                GameProfileCatalog.rosettaArguments(for: profile, settings: settings, temporaryDirectory: temporary)
         case .rosettaGuest:
             process.executableURL = URL(fileURLWithPath: "/usr/bin/arch")
             let image = try GameIdentity.binaryURL(in: app, named: profile.executable)
@@ -345,6 +345,8 @@ struct PreparedGame: Sendable {
             (allow network-inbound (local tcp "localhost:*"))
             """
         }
+        // Pixel Heroes may ask Steam to relaunch the unwrapped game on connection failure.
+        let relaunch = profile == PixelHeroesProfile.steam ? #"(deny process-exec (literal "/usr/bin/open"))"# : ""
         let sandbox = """
             (version 1) (allow default) (deny file-write*)
              (allow file-write* (subpath (param "PROFILE")) (subpath (param "TEMP")) (literal "/dev/null"))
@@ -352,6 +354,7 @@ struct PreparedGame: Sendable {
              (deny file-read* (subpath (param "STEAM_USERDATA")))
              (deny mach-lookup (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon"))
              \(network)
+             \(relaunch)
             """
         // Darwin tmpnam in this runtime uses a short pathname under /tmp.
         // exec preserves the shell PID, so only this game's generated names are writable.
