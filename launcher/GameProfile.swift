@@ -11,7 +11,7 @@ enum GameRuntime: Equatable, Sendable {
     case mac32
     case nativeDataEngine
     case rosettaSteamHelper(String)
-    case rosettaExecutable(adapter: String)
+    case rosettaExecutable(adapter: String?)
     case rosettaGuest
 
     var requiredArchitecture: String {

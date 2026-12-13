@@ -91,8 +91,10 @@ struct PreparedGame: Sendable {
         }
         if case .rosettaExecutable(let adapterName) = profile.runtime {
             let binary = try GameIdentity.binaryURL(in: identity.app, named: identity.executable)
-            let adapter = runtime.deletingLastPathComponent().appending(path: adapterName)
-            try sign(["--verify", "--strict", adapter.path], output: output, component: "Rosetta adapter")
+            let adapter = adapterName.map { runtime.deletingLastPathComponent().appending(path: $0) }
+            if let adapter {
+                try sign(["--verify", "--strict", adapter.path], output: output, component: "Rosetta adapter")
+            }
             try output.write(contentsOf: Data("Runtime: Rosetta with isolated game data\n".utf8))
             return Self(executable: binary, app: identity.app, profile: profile, log: log, rosettaAdapter: adapter)
         }
@@ -205,9 +207,9 @@ struct PreparedGame: Sendable {
             process.arguments = ["-x86_64", executable.path, "\(app.lastPathComponent)/Contents/MacOS/\(profile.executable)"] +
                 GameProfileCatalog.rosettaArguments(for: profile, settings: settings, temporaryDirectory: temporary)
         case .rosettaExecutable:
-            guard let rosettaAdapter else { throw LauncherError("The bundled Rosetta adapter is missing.") }
+            let adapterArguments = rosettaAdapter.map { ["/usr/bin/env", "DYLD_INSERT_LIBRARIES=\($0.path)"] } ?? []
             process.executableURL = URL(fileURLWithPath: "/usr/bin/arch")
-            process.arguments = ["-x86_64", "/usr/bin/env", "DYLD_INSERT_LIBRARIES=\(rosettaAdapter.path)", executable.path] +
+            process.arguments = ["-x86_64"] + adapterArguments + [executable.path] +
                 GameProfileCatalog.rosettaArguments(for: profile, settings: settings, temporaryDirectory: temporary)
         case .rosettaGuest:
             process.executableURL = URL(fileURLWithPath: "/usr/bin/arch")
@@ -361,7 +363,8 @@ struct PreparedGame: Sendable {
         // These Steam games may try to relaunch the unwrapped game on connection failure.
         let isolatedRelaunch = [
             PixelHeroesProfile.steam, ConditionZeroProfile.steam, TitanSoulsProfile.steam,
-            ASAMUProfile.steam, PikunikuProfile.steam, GreatPerhapsProfile.steam, GameProfileCatalog.thomasWasAlone,
+            ASAMUProfile.steam, PikunikuProfile.steam, GreatPerhapsProfile.steam, BlackBookProfile.steam,
+            GameProfileCatalog.thomasWasAlone,
         ].contains(profile)
         let relaunch = isolatedRelaunch ? #"(deny process-exec (literal "/usr/bin/open"))"# : ""
         let preferences = profile.usesHelperPreferences ? "" :
