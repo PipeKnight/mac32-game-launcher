@@ -359,8 +359,10 @@ struct PreparedGame: Sendable {
             """
         }
         // These Steam games may try to relaunch the unwrapped game on connection failure.
-        let isolatedRelaunch = [PixelHeroesProfile.steam, ConditionZeroProfile.steam, TitanSoulsProfile.steam, ASAMUProfile.steam]
-            .contains(profile)
+        let isolatedRelaunch = [
+            PixelHeroesProfile.steam, ConditionZeroProfile.steam, TitanSoulsProfile.steam,
+            ASAMUProfile.steam, PikunikuProfile.steam,
+        ].contains(profile)
         let relaunch = isolatedRelaunch ? #"(deny process-exec (literal "/usr/bin/open"))"# : ""
         let sandbox = """
             (version 1) (allow default) (deny file-write*)
