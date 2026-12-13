@@ -72,7 +72,7 @@ for patch in mac32-profile-display mac32-icu-callback-context mac32-partial-munm
     mac32-caster-coreaudio-startup mac32-amnesia-wide-string mac32-openal-source-queries \
     mac32-grid-boxed-startup-ui mac32-amnesia-local-steam mac32-grid-display-choice \
     mac32-process-symbol-lookup mac32-mooseman-backing-layer \
-    mac32-windward-mono-sigusr1 mac32-windward-local-steam; do
+    mac32-windward-mono-sigusr1 mac32-windward-local-steam mac32-grid2-local-steam; do
     git -C "$runtime" apply "$scratch/profiles/RuntimePatches/$patch.patch"
 done
 cp "$grid_sites.c" "$grid_sites.h" "$runtime/patches/"

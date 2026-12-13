@@ -302,10 +302,7 @@ struct PreparedGame: Sendable {
     ) throws -> FileHandle {
         let files = FileManager.default
         let userHome = files.homeDirectoryForCurrentUser
-        let profiles = profilesDirectory ??
-            userHome.appending(path: "Library/Application Support/Mac32 Game Launcher/Profiles")
-        let root = profiles
-            .appending(path: profile.sessionPrefix, directoryHint: .isDirectory)
+        let root = profile.localProfileDirectory(in: profilesDirectory)
         let home = root.appending(path: "Home", directoryHint: .isDirectory)
         let saves = root.appending(path: "Saves", directoryHint: .isDirectory)
         let steam = home.appending(path: "Library/Application Support/Steam", directoryHint: .isDirectory)

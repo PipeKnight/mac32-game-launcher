@@ -54,6 +54,12 @@ struct GameProfile: Equatable, Sendable {
     var steamBuild: String? = nil
 
     var sessionPrefix: String { steamID ?? standaloneID }
+    func localProfileDirectory(in profiles: URL? = nil) -> URL {
+        let root = profiles ?? FileManager.default.homeDirectoryForCurrentUser
+            .appending(path: "Library/Application Support/Mac32 Game Launcher/Profiles", directoryHint: .isDirectory)
+        return root.appending(path: sessionPrefix, directoryHint: .isDirectory)
+    }
+
     var helperID: String { "org.pipeknight.macgamecompat.\(steamID.map { "steam\($0)" } ?? "standalone.\(standaloneID)")" }
     var editionLabel: String {
         let edition = steamID.map { "Steam \($0)" } ?? localEdition ?? "Standalone"
