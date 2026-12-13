@@ -144,6 +144,9 @@ codesign --force --sign - "$app/Contents/Helpers/PikunikuLocalSave.dylib"
 xcrun clang -target x86_64-apple-macos15.0 -O -dynamiclib \
     "$scratch/profiles/GreatPerhaps/MenuExit.c" -o "$app/Contents/Helpers/GreatPerhapsMenuExit.dylib"
 codesign --force --sign - "$app/Contents/Helpers/GreatPerhapsMenuExit.dylib"
+xcrun clang -target x86_64-apple-macos15.0 -O -dynamiclib \
+    "$scratch/profiles/Blasphemous/DLCPath.c" -o "$app/Contents/Helpers/BlasphemousDLCPath.dylib"
+codesign --force --sign - "$app/Contents/Helpers/BlasphemousDLCPath.dylib"
 for name in libmac32rt libmac32cxx libmac32cxx2 libmac32ios; do
     cp "$runtime/Mac32.app/Contents/MacOS/guest/$name.dylib" "$helper/Contents/MacOS/guest/"
 done
