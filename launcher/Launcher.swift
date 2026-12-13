@@ -444,18 +444,24 @@ private struct SteamGamesView: View {
 private struct SupportedGamesView: View {
     @Environment(\.dismiss) private var dismiss
 
+    private let games = GameProfileCatalog.supported.sorted { left, right in
+        let order = left.name.localizedStandardCompare(right.name)
+        if order == .orderedSame {
+            return left.editionLabel.localizedStandardCompare(right.editionLabel) == .orderedAscending
+        }
+        return order == .orderedAscending
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Supported Games").font(.title2.bold())
             Text("Choose the original Mac installation for one of these editions.")
                 .foregroundStyle(.secondary)
-            List(GameProfileCatalog.supported, id: \.helperID) { profile in
-                VStack(alignment: .leading, spacing: 4) {
+            List(games, id: \.helperID) { profile in
+                VStack(alignment: .leading, spacing: 2) {
                     Text(profile.name).font(.headline)
-                    Text(profile.editionLabel).foregroundStyle(.secondary)
-                    Text(profile.playtest).font(.callout)
+                    Text(profile.editionLabel).font(.subheadline).foregroundStyle(.secondary)
                 }
-                .padding(.vertical, 4)
             }
             .listStyle(.bordered)
             HStack {
