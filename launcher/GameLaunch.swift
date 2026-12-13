@@ -364,7 +364,7 @@ struct PreparedGame: Sendable {
         let isolatedRelaunch = [
             PixelHeroesProfile.steam, ConditionZeroProfile.steam, TitanSoulsProfile.steam,
             ASAMUProfile.steam, PikunikuProfile.steam, GreatPerhapsProfile.steam, BlackBookProfile.steam,
-            GameProfileCatalog.thomasWasAlone,
+            GameProfileCatalog.thomasWasAlone, BabaIsYouProfile.steam,
         ].contains(profile)
         let relaunch = isolatedRelaunch ? #"(deny process-exec (literal "/usr/bin/open"))"# : ""
         let preferences = profile.usesHelperPreferences ? "" :
