@@ -208,9 +208,15 @@ enum Smoke {
             for path in args {
                 let identity = try GameIdentity.read(URL(fileURLWithPath: path))
                 let profile = try identity.match()
-                let executable = try GameIdentity.binaryURL(in: identity.app, named: identity.executable)
-                let fromExecutable = try GameIdentity.read(executable).match()
-                try expect(fromExecutable == profile, "bundle and main executable select the same profile")
+                if identity.app.lastPathComponent == "liblist.gam", let steamID = profile.steamID {
+                    let install = identity.app.deletingLastPathComponent().deletingLastPathComponent()
+                    try expect(GameProfileCatalog.dataGameSelection(in: install, steamID: steamID) == identity.app,
+                               "the Steam app ID selects the correct game data marker")
+                } else {
+                    let executable = try GameIdentity.binaryURL(in: identity.app, named: identity.executable)
+                    let fromExecutable = try GameIdentity.read(executable).match()
+                    try expect(fromExecutable == profile, "bundle and main executable select the same profile")
+                }
                 let draft = GameIdentity.issueURL(for: identity)
                 let body = URLComponents(url: draft, resolvingAgainstBaseURL: false)?.queryItems?
                     .first(where: { $0.name == "body" })?.value ?? ""

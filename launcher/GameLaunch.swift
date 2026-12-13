@@ -191,8 +191,13 @@ struct PreparedGame: Sendable {
             let gameLibraries = GameProfileCatalog.mac32LibraryDirectories(for: profile).map {
                 app.appending(path: "Contents/\($0)")
             }
-            let libraries = (bundledLibraries + gameLibraries).flatMap { ["-L", $0.path] }
-            process.arguments = ["-v"] + libraries + [app.path] + GameProfileCatalog.mac32GuestArguments(
+            let conditionZero = profile == ConditionZeroProfile.steam
+            let original = conditionZero
+                ? ConditionZeroProfile.install(for: app).appending(path: profile.executable)
+                : app
+            let libraryDirectories = conditionZero ? [] : bundledLibraries + gameLibraries
+            let libraries = libraryDirectories.flatMap { ["-L", $0.path] }
+            process.arguments = ["-v"] + libraries + [original.path] + GameProfileCatalog.mac32GuestArguments(
                 for: profile, settings: settings, temporaryDirectory: temporary
             )
         case .rosettaSteamHelper:
@@ -269,6 +274,10 @@ struct PreparedGame: Sendable {
                     process: process, environment: &environment
                 )
             }
+            if profile == ConditionZeroProfile.steam, let home = environment["CFFIXED_USER_HOME"] {
+                try ConditionZeroProfile.configure(marker: app, home: URL(fileURLWithPath: home),
+                                                   process: process, environment: &environment)
+            }
             if let change = try GameProfileCatalog.prepareLaunch(for: profile, backupDirectory: backupDirectory) {
                 changes.append(change)
             }
@@ -328,7 +337,14 @@ struct PreparedGame: Sendable {
         environment["CFFIXED_USER_HOME"] = home.path
         environment["TMPDIR"] = temporary.path
         let network: String
-        if profile.isolatedOfflineSaves {
+        if profile == ConditionZeroProfile.steam {
+            network = """
+                (deny network*)
+                (allow network-outbound (remote ip "localhost:*"))
+                (allow network-inbound (local udp "localhost:*") (local tcp "localhost:*"))
+                (allow network-bind (local udp "localhost:*") (local tcp "localhost:*"))
+                """
+        } else if profile.isolatedOfflineSaves {
             network = #"""
                 (deny network*)
                 (deny mach-lookup (global-name-regex #"[sS][tT][eE][aA][mM]"))
@@ -345,8 +361,9 @@ struct PreparedGame: Sendable {
             (allow network-inbound (local tcp "localhost:*"))
             """
         }
-        // Pixel Heroes may ask Steam to relaunch the unwrapped game on connection failure.
-        let relaunch = profile == PixelHeroesProfile.steam ? #"(deny process-exec (literal "/usr/bin/open"))"# : ""
+        // These Steam games may try to relaunch the unwrapped game on connection failure.
+        let isolatedRelaunch = profile == PixelHeroesProfile.steam || profile == ConditionZeroProfile.steam
+        let relaunch = isolatedRelaunch ? #"(deny process-exec (literal "/usr/bin/open"))"# : ""
         let sandbox = """
             (version 1) (allow default) (deny file-write*)
              (allow file-write* (subpath (param "PROFILE")) (subpath (param "TEMP")) (literal "/dev/null"))
