@@ -20,12 +20,12 @@ These 36 Mac editions are listed in the launcher catalog through [Preview 23](ht
 | Amnesia: A Machine for Pigs<br>Steam `239200` / `1648011` · Mac `1.0.3` | Launches; autosave and resume work. |
 | Amnesia: The Dark Descent<br>Steam `57300` / `12590639` · Mac `1.3.1` | Windowed launch; autosave and resume work. |
 | Assassin’s Creed II<br>Steam `33230` / `1843459` · Mac `1.0.0 (25)` | Launches with Steam; Story Mode saves and loads. |
-| Baba Is You<br>Steam `736260` / `24529734` · Mac `1.0.0.0`, in-game `483` | Launches; saves and loads progress locally. |
-| Besiege<br>Steam `346010` / `25434581` · game `v1.91-25490` | Launches; machine blueprints save and load. |
+| Baba Is You<br>Steam `736260` / `24529734` · Mac `1.0.0.0` (`483`) | Launches; saves and loads progress locally. |
+| Besiege<br>Steam `346010` / `25434581` · `v1.91-25490` | Launches; machine blueprints save and load. |
 | Black Book<br>Steam `1138660` / `19471056` · Mac `1.0.212 (0)` | Launches; manual saving and loading work. |
 | Blasphemous<br>Steam `774361` / `20206233` · Mac `4.0.67 - DLC3 (0)` | Launches; saving and loading work. |
 | Borderlands: The Pre-Sequel<br>Steam `261640` / `9212029` · Mac `1.0.7 (133511)` | Launches; Save and Quit and Continue work. |
-| Botanicula<br>Steam `207690` / `3893650` · Mac `1.2.0`, game data `1.2.1` | Launches; saves and loads progress locally. |
+| Botanicula<br>Steam `207690` / `3893650` · Mac `1.2.0` · `1.2.1` | Launches; saves and loads progress locally. |
 | Caster<br>Steam `29800` / `52238` · Mac `1.3.2` | Launches; pilot profiles save and load. |
 | Chair Simulator<br>Steam `1610870` / `6683289` · Mac `1.0.2 (0)` | Launches; saves on quit and resumes. |
 | Colin McRae Rally<br>Steam `287340` / `294142` · Unity `4.3.4f1` | Saving and loading work; Play retest pending. |
@@ -34,7 +34,7 @@ These 36 Mac editions are listed in the launcher catalog through [Preview 23](ht
 | DiRT 3 Complete Edition<br>Steam `321040` / `3617310` · Mac `1.0.3 (92701.18470.3)` | Launches with Steam; profiles save and load. |
 | DiRT Showdown<br>Steam `201700` / `766171` · Mac `1.1.1` | Launches; player profiles save and load. |
 | Finding Paradise<br>Steam `337340` / `5744676` · Mac `1.0` | Launches; saving and loading work. |
-| GRID (boxed DVD edition)<br>Mac `1.0 (32756)` · Feral version type `0` | Launches offline; profiles save and load. |
+| GRID (boxed DVD edition)<br>Mac `1.0 (32756)` · Feral type `0` | Launches offline; profiles save and load. |
 | GRID (standalone, extracted data)<br>Mac `1.0 (32756)` | Launches; race records save and load. |
 | GRID 2<br>Steam `44350` / `386216` · Mac `1.0 (60249.16319)` | Launches fullscreen; profiles save and load. |
 | Half-Life<br>Steam `70` / `15961492` | Launches with arm64 engine; quicksaves work. |
@@ -46,7 +46,7 @@ These 36 Mac editions are listed in the launcher catalog through [Preview 23](ht
 | Pikuniku<br>Steam `572890` / `3541072` · Mac `1.0.5` | Launches; saves and resumes at checkpoints. |
 | Pixel Heroes: Byte & Magic<br>Steam `338320` / `25388759` · Mac `2.015` | Launches; campaign progress saves and loads. |
 | Sid Meier’s Civilization IV<br>Steam `34440` / `494450` · Mac `1.74` | Launches; autosaves can be loaded. |
-| The Great Perhaps<br>Steam `1016930` / `4085964` · game `1.32.14` | Launches; saves and resumes at checkpoints. |
+| The Great Perhaps<br>Steam `1016930` / `4085964` · `1.32.14` | Launches; saves and resumes at checkpoints. |
 | The Mooseman<br>Steam `574310` / `7101059` · Mac `1.0` | Launches; saves and loads progress locally. |
 | Thomas Was Alone<br>Steam `220780` / `309510` · Unity `4.3.1f1` | Launches; saves and resumes level progress. |
 | Titan Souls<br>Steam `297130` / `587886` · Mac `1.0` | Launches; saving and loading work. |
