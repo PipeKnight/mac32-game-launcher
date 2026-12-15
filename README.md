@@ -12,7 +12,7 @@ A native Apple silicon launcher for selected Intel Mac games. It runs original i
 
 ## Supported Games
 
-These 36 Mac editions are listed in the launcher catalog through [Preview 23](https://github.com/PipeKnight/mac32-game-launcher/tree/c7b99b7ccba36e469e45d2ed7f8a2e49d491d930). They were tested on Apple M4 with macOS 15.7.7. Steam numbers are **App ID / build ID**. Status summarizes launch and save support for the tested edition.
+These 37 Mac editions are listed in the launcher catalog through [Preview 24](https://github.com/PipeKnight/mac32-game-launcher/tree/8f5aa9751bc1c441336d03d38498099bf9545627). They were tested on Apple M4 with macOS 15.7.7. Steam numbers are **App ID / build ID**. Status summarizes launch and save support for the tested edition.
 
 | Game | Status |
 | --- | --- |
@@ -28,6 +28,7 @@ These 36 Mac editions are listed in the launcher catalog through [Preview 23](ht
 | Botanicula<br>Steam `207690` / `3893650` · Mac `1.2.0` (`1.2.1`) | Launches; saves and loads progress locally. |
 | Caster<br>Steam `29800` / `52238` · Mac `1.3.2` | Launches; pilot profiles save and load. |
 | Chair Simulator<br>Steam `1610870` / `6683289` · Mac `1.0.2 (0)` | Launches; saves on quit and resumes. |
+| Children of Morta<br>Steam `330020` / `8334433` · Mac `1.0 (0)` | Launches with Steam; saves and loads locally. |
 | Colin McRae Rally<br>Steam `287340` / `294142` · Unity `4.3.4f1` | Saving and loading work; Play retest pending. |
 | Counter-Strike 1.6<br>Steam `10` / `12934623` | Offline play works with the arm64 engine. |
 | Counter-Strike: Condition Zero<br>Steam `80` / `12934630` | Launches; campaign progress saves and loads. |
