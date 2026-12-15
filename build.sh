@@ -75,6 +75,10 @@ for patch in mac32-profile-display mac32-icu-callback-context mac32-partial-munm
     mac32-windward-mono-sigusr1 mac32-windward-local-steam mac32-grid2-local-steam; do
     git -C "$runtime" apply "$scratch/profiles/RuntimePatches/$patch.patch"
 done
+git -C "$profile_source" show "$profile_revision:patches/mac32-posix-named-semaphore.patch" | git -C "$runtime" apply -
+while IFS= read -r patch; do
+    git -C "$runtime" apply "$scratch/profiles/RuntimePatches/$patch"
+done < "$scratch/profiles/RuntimePatches/virissimo-series"
 cp "$grid_sites.c" "$grid_sites.h" "$runtime/patches/"
 
 if [[ -n "${MAC32_LLVM_SOURCE:-}" ]]; then
@@ -191,4 +195,5 @@ pathlib.Path(sys.argv[2]).write_text(json.dumps({
 PY
 codesign --force --sign - --options runtime "$app"
 codesign --verify --deep --strict "$app"
+bash "$scratch/profiles/RuntimePatches/test-virissimo.sh" "$runtime" "$helper/Contents/MacOS/mac32"
 printf '\nApplication: %s\n' "$app"
