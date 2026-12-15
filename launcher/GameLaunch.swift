@@ -365,16 +365,19 @@ struct PreparedGame: Sendable {
             PixelHeroesProfile.steam, ConditionZeroProfile.steam, TitanSoulsProfile.steam,
             ASAMUProfile.steam, PikunikuProfile.steam, GreatPerhapsProfile.steam, BlackBookProfile.steam,
             GameProfileCatalog.thomasWasAlone, BabaIsYouProfile.steam, BlasphemousProfile.steam,
-            BotaniculaProfile.steam, ChildrenOfMortaProfile.steam,
+            BotaniculaProfile.steam, ChildrenOfMortaProfile.steam, DeusExHRProfile.steam,
         ].contains(profile)
         let relaunch = isolatedRelaunch ? #"(deny process-exec (literal "/usr/bin/open"))"# : ""
         let preferences = profile.usesHelperPreferences ? "" :
             #"(deny mach-lookup (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon"))"#
+        let originalSettings = profile == DeusExHRProfile.steam
+            ? #"(deny file-read* (subpath (param "ORIGINAL_SETTINGS")))"# : ""
         let sandbox = """
             (version 1) (allow default) (deny file-write*)
              (allow file-write* (subpath (param "PROFILE")) (subpath (param "TEMP")) (literal "/dev/null"))
              (deny file-write* (subpath (param "INSTALL")))
              (deny file-read* (subpath (param "STEAM_USERDATA")))
+             \(originalSettings)
              \(preferences)
              \(network)
              \(relaunch)
@@ -403,12 +406,16 @@ struct PreparedGame: Sendable {
             ? try sandboxPath(steamUserdata)
             : steamUserdata.path
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", launch, "mac32-local-saves", sandbox,
+        var parameters = ["-c", launch, "mac32-local-saves", sandbox,
                               "-D", "PROFILE=\(try sandboxPath(root))",
                               "-D", "TEMP=\(try sandboxPath(temporary))",
                               "-D", "INSTALL=\(try sandboxPath(app.deletingLastPathComponent()))",
-                              "-D", "STEAM_USERDATA=\(steamUserdataPath)",
-                               command.path] + (process.arguments ?? [])
+                              "-D", "STEAM_USERDATA=\(steamUserdataPath)"]
+        if profile == DeusExHRProfile.steam {
+            let original = userHome.appending(path: "Library/Application Support/Feral Interactive")
+            parameters += ["-D", "ORIGINAL_SETTINGS=\(original.resolvingSymlinksInPath().path)"]
+        }
+        process.arguments = parameters + [command.path] + (process.arguments ?? [])
         return lock
     }
 }

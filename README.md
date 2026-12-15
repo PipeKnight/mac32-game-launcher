@@ -16,7 +16,7 @@ Requires macOS 15 or later and Rosetta. Open the DMG and drag the app to Applica
 
 ## Supported Games
 
-These 37 Mac editions are listed in the [Preview 25](https://github.com/PipeKnight/mac32-game-launcher/tree/a9910ff7522c0691fada197dd9c59b90eeb46fa2) catalog. They were tested on Apple M4 with macOS 15.7.7. Steam numbers are **App ID / build ID**. Status summarizes launch and save support for the tested edition.
+The [Preview 25 download](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.1.0) includes 37 editions. The Preview 26 development build adds **Deus Ex: Human Revolution – Director’s Cut**. Tested on Apple M4 with macOS 15.7.7. Steam numbers are **App ID / build ID**.
 
 | Game | Status |
 | --- | --- |
@@ -36,6 +36,7 @@ These 37 Mac editions are listed in the [Preview 25](https://github.com/PipeKnig
 | Colin McRae Rally<br>Steam `287340` / `294142` · Unity `4.3.4f1` | Saving and loading work; Play retest pending. |
 | Counter-Strike 1.6<br>Steam `10` / `12934623` | Offline play works with the arm64 engine. |
 | Counter-Strike: Condition Zero<br>Steam `80` / `12934630` | Launches; campaign progress saves and loads. |
+| Deus Ex: Human Revolution – Director’s Cut<br>Steam `238010` / `235963` · Mac `1.0 (1.0)` | Preview 26 only; saves and loads. Pause menu appears blue. |
 | DiRT 3 Complete Edition<br>Steam `321040` / `3617310` · Mac `1.0.3 (92701.18470.3)` | Launches with Steam; profiles save and load. |
 | DiRT Showdown<br>Steam `201700` / `766171` · Mac `1.1.1` | Launches; player profiles save and load. |
 | Finding Paradise<br>Steam `337340` / `5744676` · Mac `1.0` | Launches; saving and loading work. |
