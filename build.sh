@@ -75,7 +75,11 @@ for patch in mac32-profile-display mac32-icu-callback-context mac32-partial-munm
     mac32-windward-mono-sigusr1 mac32-windward-local-steam mac32-grid2-local-steam; do
     git -C "$runtime" apply "$scratch/profiles/RuntimePatches/$patch.patch"
 done
-git -C "$profile_source" show "$profile_revision:patches/mac32-posix-named-semaphore.patch" | git -C "$runtime" apply -
+for patch in posix-named-semaphore carbon-window-property-size carbon-double-click-time \
+    carbon-keyboard-layout; do
+    git -C "$profile_source" show "$profile_revision:patches/mac32-$patch.patch" | git -C "$runtime" apply -
+done
+git -C "$runtime" apply "$scratch/profiles/RuntimePatches/mac32-carbon-close.patch"
 while IFS= read -r patch; do
     git -C "$runtime" apply "$scratch/profiles/RuntimePatches/$patch"
 done < "$scratch/profiles/RuntimePatches/virissimo-series"

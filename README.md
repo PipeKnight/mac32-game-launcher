@@ -88,7 +88,9 @@ The script pins mac32, LLVM and the shared patches from DiRT 3 v0.5.2, then appl
 
 The full build also needs `MAC32_CIV4_RUNTIME` (the `Mac32.app` produced by [the compatibility runtime build](https://github.com/PipeKnight/mac-game-compatibility#build-the-runtime)) and `MAC32_CIV4_PYTHON_IMAGE` (the [Python.org 2.6.6 i386/PPC installer image](https://www.python.org/downloads/release/python-266/)). It checks the image digest and extracts the guest framework files without running the installer.
 
-The build incorporates selected fixes from [Jayson Virissimo’s mac32 fork](https://github.com/jaysonvirissimo/mac32/tree/8d8f1362b96db602dc31dc73b475b512891edf8f) for C++, CoreFoundation, OpenGL, audio, video, formatting, compression and semaphores. It runs 12 i386 tests against the signed helper. The [DXHR Mac Launcher](https://github.com/jaysonvirissimo/dxhr-mac-launcher) is the reference for detecting the Steam Director’s Cut edition.
+The build incorporates selected fixes from [Jayson Virissimo’s mac32 fork](https://github.com/jaysonvirissimo/mac32/tree/8d8f1362b96db602dc31dc73b475b512891edf8f) for Carbon windows and input, C++, CoreFoundation, OpenGL, audio, video, formatting, compression and semaphores. The [DXHR Mac Launcher](https://github.com/jaysonvirissimo/dxhr-mac-launcher) is the reference for detecting the Steam Director’s Cut edition.
+
+The signed helper runs 12 i386 tests during a normal build. Set `MAC32_TEST_CARBON_UI=1` when building in a dedicated desktop session to run 23 more checks, including keyboard and mouse delivery, alert windows, cursor handoff and borderless fullscreen. These tests briefly bring their own windows to the foreground.
 
 The mac32 runtime retains its upstream GPL-3.0-or-later license; its source, patch references and third-party notices are available from the pinned build inputs. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
 
