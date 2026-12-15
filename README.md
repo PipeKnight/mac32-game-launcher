@@ -22,7 +22,7 @@ The [Preview 25 download](https://github.com/PipeKnight/mac32-game-launcher/rele
 | --- | --- |
 | A Story About My Uncle<br>Steam `278360` / `1822049` · Mac `1.1` | Launches; saves and resumes at checkpoints. |
 | Amnesia: A Machine for Pigs<br>Steam `239200` / `1648011` · Mac `1.0.3` | Launches; autosave and resume work. |
-| Amnesia: The Dark Descent<br>Steam `57300` / `12590639` · Mac `1.3.1` | Windowed launch; autosave and resume work. |
+| Amnesia: The Dark Descent<br>Steam `57300` / `12590639` · Mac `1.3.1` | Windowed; borderless fullscreen in Preview 26. Autosave and resume work. |
 | Assassin’s Creed II<br>Steam `33230` / `1843459` · Mac `1.0.0 (25)` | Launches with Steam; Story Mode saves and loads. |
 | Baba Is You<br>Steam `736260` / `24529734` · Mac `1.0.0.0` (`483`) | Launches; saves and loads progress locally. |
 | Besiege<br>Steam `346010` / `25434581` · `v1.91-25490` | Launches; machine blueprints save and load. |
@@ -95,7 +95,7 @@ The full build also needs `MAC32_CIV4_RUNTIME` (the `Mac32.app` produced by [the
 
 The build incorporates selected fixes from [Jayson Virissimo’s mac32 fork](https://github.com/jaysonvirissimo/mac32/tree/8d8f1362b96db602dc31dc73b475b512891edf8f) for Carbon windows and input, C++, CoreFoundation, OpenGL, audio, video, formatting, compression and semaphores. The [DXHR Mac Launcher](https://github.com/jaysonvirissimo/dxhr-mac-launcher) is the reference for detecting the Steam Director’s Cut edition.
 
-The signed helper runs 17 i386 tests during a normal build, including guest stack initialization, notification delivery, time and text conversions, and HID bindings. Set `MAC32_TEST_CARBON_UI=1` when building in a dedicated desktop session to run 23 more checks, including keyboard and mouse delivery, alert windows, cursor handoff and borderless fullscreen. These tests briefly bring their own windows to the foreground.
+The signed helper runs 19 i386 tests during a normal build, including guest stack initialization, notification delivery, time and text conversions, wide-character streams, CoreGraphics paths, and HID bindings. Set `MAC32_TEST_CARBON_UI=1` when building in a dedicated desktop session to run 23 more checks, including keyboard and mouse delivery, alert windows, cursor handoff and borderless fullscreen. These tests briefly bring their own windows to the foreground.
 
 The [Preview 25 runtime source archive](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.1.0/Mac32-Preview-25-Runtime-Source.tar.gz) contains both modified mac32 programs under GPL-3.0-or-later, with the patches already applied, the LLVM library sources, third-party notices and a standalone build script. Extract to a path without spaces and run `bash build.sh` in the extracted directory. Building these components does not require the private game profiles. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
 

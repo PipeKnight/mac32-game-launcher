@@ -208,6 +208,9 @@ enum Smoke {
             for path in args {
                 let identity = try GameIdentity.read(URL(fileURLWithPath: path))
                 let profile = try identity.match()
+                if profile == AmnesiaProfile.darkDescent {
+                    try checkAmnesiaDisplay(identity.app, profile: profile)
+                }
                 if identity.app.lastPathComponent == "liblist.gam", let steamID = profile.steamID {
                     let install = identity.app.deletingLastPathComponent().deletingLastPathComponent()
                     try expect(GameProfileCatalog.dataGameSelection(in: install, steamID: steamID) == identity.app,
@@ -394,6 +397,38 @@ enum Smoke {
         try SettingsChange.restore([change])
         let restored = try Data(contentsOf: file)
         try expect(restored == original, "failed launch rolls back existing preferences")
+    }
+
+    static func checkAmnesiaDisplay(_ app: URL, profile: GameProfile) throws {
+        let files = FileManager.default
+        let home = files.temporaryDirectory.appending(path: UUID().uuidString)
+        try files.createDirectory(at: home, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: home) }
+        guard let desktop = CGDisplayCopyDisplayMode(CGMainDisplayID()) else {
+            throw LauncherError("Amnesia display check needs a desktop.")
+        }
+        var environment = [String: String]()
+        func prepare(_ settings: [GameSetting]) throws -> SettingsChange {
+            GameProfileCatalog.configureDisplay(for: profile, windowed: GameSetting.isWindowed(settings),
+                                                environment: &environment)
+            guard let change = try GameProfileCatalog.prepareIsolatedLaunch(
+                for: profile, app: app, home: home, settings: settings,
+                environment: &environment, backupDirectory: home
+            ) else { throw LauncherError("Expected an Amnesia display mode change.") }
+            return change
+        }
+        let full = try prepare([])
+        let first = String(decoding: full.updated, as: UTF8.self)
+        try expect(first.contains("Width=\"\(desktop.width)\"") && first.contains("Height=\"\(desktop.height)\"")
+                   && first.contains("FullScreen=\"false\"") && environment["MAC32_SDL_DESKTOP_WINDOW"] == "1",
+                   "Amnesia uses a borderless window at desktop dimensions")
+        let window = try prepare([.windowed])
+        let second = String(decoding: window.updated, as: UTF8.self)
+        try expect(second.contains("FullScreen=\"false\"") && !second.contains("Height=\"\(desktop.height)\"")
+                   && environment["MAC32_SDL_DESKTOP_WINDOW"] == nil,
+                   "Amnesia leaves room for the title bar")
+        let again = try prepare([])
+        try expect(again.updated == full.updated, "Amnesia can return to fullscreen")
     }
 
     static func checkSettings() throws {
