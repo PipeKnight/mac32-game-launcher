@@ -25,7 +25,7 @@ These 36 Mac editions are listed in the launcher catalog through [Preview 23](ht
 | Black Book<br>Steam `1138660` / `19471056` · Mac `1.0.212 (0)` | Launches; manual saving and loading work. |
 | Blasphemous<br>Steam `774361` / `20206233` · Mac `4.0.67 - DLC3 (0)` | Launches; saving and loading work. |
 | Borderlands: The Pre-Sequel<br>Steam `261640` / `9212029` · Mac `1.0.7 (133511)` | Launches; Save and Quit and Continue work. |
-| Botanicula<br>Steam `207690` / `3893650` · Mac `1.2.0` · `1.2.1` | Launches; saves and loads progress locally. |
+| Botanicula<br>Steam `207690` / `3893650` · Mac `1.2.0` (`1.2.1`) | Launches; saves and loads progress locally. |
 | Caster<br>Steam `29800` / `52238` · Mac `1.3.2` | Launches; pilot profiles save and load. |
 | Chair Simulator<br>Steam `1610870` / `6683289` · Mac `1.0.2 (0)` | Launches; saves on quit and resumes. |
 | Colin McRae Rally<br>Steam `287340` / `294142` · Unity `4.3.4f1` | Saving and loading work; Play retest pending. |
