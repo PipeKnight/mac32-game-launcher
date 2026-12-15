@@ -12,46 +12,46 @@ A native Apple silicon launcher for selected Intel Mac games. It runs original i
 
 ## Supported Games
 
-These 36 Mac editions are listed in the launcher catalog through [Preview 23](https://github.com/PipeKnight/mac32-game-launcher/tree/c7b99b7ccba36e469e45d2ed7f8a2e49d491d930). They were tested on Apple M4 with macOS 15.7.7. Steam numbers are **App ID / build ID**. Each status describes the checkpoints and any known limits of the tested route.
+These 36 Mac editions are listed in the launcher catalog through [Preview 23](https://github.com/PipeKnight/mac32-game-launcher/tree/c7b99b7ccba36e469e45d2ed7f8a2e49d491d930). They were tested on Apple M4 with macOS 15.7.7. Steam numbers are **App ID / build ID**. Status summarizes launch and save support for the tested edition.
 
 | Game | Status |
 | --- | --- |
-| A Story About My Uncle<br>Steam `278360` / `1822049` · Mac `1.1` | Resumed the opening checkpoint. |
-| Amnesia: A Machine for Pigs<br>Steam `239200` / `1648011` · Mac `1.0.3` | Reloaded the Doll’s House autosave. |
-| Amnesia: The Dark Descent<br>Steam `57300` / `12590639` · Mac `1.3.1` | Reloaded the Rainy Hall autosave. |
-| Assassin’s Creed II<br>Steam `33230` / `1843459` · Mac `1.0.0 (25)` | Saved and reloaded Desmond at Abstergo. |
-| Baba Is You<br>Steam `736260` / `24529734` · Mac `1.0.0.0`, in-game `483` | Reloaded progress after level `00`. |
-| Besiege<br>Steam `346010` / `25434581` · game `v1.91-25490` | Saved and reloaded a machine. |
-| Black Book<br>Steam `1138660` / `19471056` · Mac `1.0.212 (0)` | Reloaded Road to the Crossroads. |
-| Blasphemous<br>Steam `774361` / `20206233` · Mac `4.0.67 - DLC3 (0)` | Reloaded the Brotherhood checkpoint. |
-| Borderlands: The Pre-Sequel<br>Steam `261640` / `9212029` · Mac `1.0.7 (133511)` | Reloaded the Welcome to Helios checkpoint. |
-| Botanicula<br>Steam `207690` / `3893650` · Mac `1.2.0`, game data `1.2.1` | Saved and reloaded the opening branch. |
-| Caster<br>Steam `29800` / `52238` · Mac `1.3.2` | Created and reloaded a pilot. |
-| Chair Simulator<br>Steam `1610870` / `6683289` · Mac `1.0.2 (0)` | Reloaded Bingo Bob and his first chair. |
-| Colin McRae Rally<br>Steam `287340` / `294142` · Unity `4.3.4f1` | Reloaded rally results; launcher retest pending. |
-| Counter-Strike 1.6<br>Steam `10` / `12934623` | Offline rounds work with the arm64 engine. |
-| Counter-Strike: Condition Zero<br>Steam `80` / `12934630` | Resumed the campaign at Dust. |
-| DiRT 3 Complete Edition<br>Steam `321040` / `3617310` · Mac `1.0.3 (92701.18470.3)` | Raced at Aspen and reloaded the profile. |
-| DiRT Showdown<br>Steam `201700` / `766171` · Mac `1.1.1` | Finished Nevada and reloaded the profile. |
-| Finding Paradise<br>Steam `337340` / `5744676` · Mac `1.0` | Reloaded Watts’s parking-lot save. |
-| GRID (boxed DVD edition)<br>Mac `1.0 (32756)` · Feral version type `0` | Raced offline and reloaded Player One. |
-| GRID (standalone, extracted data)<br>Mac `1.0 (32756)` | Restored the Okutama personal best. |
-| GRID 2<br>Steam `44350` / `386216` · Mac `1.0 (60249.16319)` | Raced offline and reloaded the player profile. |
-| Half-Life<br>Steam `70` / `15961492` | Reloaded Anomalous Materials with the arm64 engine. |
-| Kingdom: Classic<br>Steam `368230` / `1062187` · Unity `5.3.4f1` | Restored the queen and crest. |
-| LEGO Batman 3: Beyond Gotham<br>Steam `313690` / `18924960` · Mac `1.0.3 (86106.17767.3)` | Reloaded Slot 1 and entered the sewers. |
-| LEGO Marvel Super Heroes<br>Steam `249130` / `329428` · Mac `1.0.1` | Created and reloaded Slot 1. |
-| LEGO Star Wars: The Complete Saga<br>Steam `32440` / `1017673` · Mac `1.2.1 (124676.25672)` | Finished Negotiations and reloaded the save. |
-| LEGO The Hobbit<br>Steam `285160` / `475949` · Mac `1.0 (84019.17378)` | Reloaded the opening Erebor save. |
-| Pikuniku<br>Steam `572890` / `3541072` · Mac `1.0.5` | Resumed in the opening cave. |
-| Pixel Heroes: Byte & Magic<br>Steam `338320` / `25388759` · Mac `2.015` | Reloaded the Pixton campaign save. |
-| Sid Meier’s Civilization IV<br>Steam `34440` / `494450` · Mac `1.74` | Reopened the `4000 BC` autosave. |
-| The Great Perhaps<br>Steam `1016930` / `4085964` · game `1.32.14` | Resumed at the Buzludzha checkpoint. |
-| The Mooseman<br>Steam `574310` / `7101059` · Mac `1.0` | Reloaded the opening checkpoint. |
-| Thomas Was Alone<br>Steam `220780` / `309510` · Unity `4.3.1f1` | Resumed at level `0.2`. |
-| Titan Souls<br>Steam `297130` / `587886` · Mac `1.0` | Created and reloaded Slot 1. |
-| To the Moon<br>Steam `206440` / `18106243` · Mac `1.0` | Reloaded the forest stairs save. |
-| Windward<br>Steam `326410` / `1897873` · Unity `4.7.0f1` | Saved and resumed a single-player campaign. |
+| A Story About My Uncle<br>Steam `278360` / `1822049` · Mac `1.1` | Launches; saves and resumes at checkpoints. |
+| Amnesia: A Machine for Pigs<br>Steam `239200` / `1648011` · Mac `1.0.3` | Launches; autosave and resume work. |
+| Amnesia: The Dark Descent<br>Steam `57300` / `12590639` · Mac `1.3.1` | Windowed launch; autosave and resume work. |
+| Assassin’s Creed II<br>Steam `33230` / `1843459` · Mac `1.0.0 (25)` | Launches with Steam; Story Mode saves and loads. |
+| Baba Is You<br>Steam `736260` / `24529734` · Mac `1.0.0.0`, in-game `483` | Launches; saves and loads progress locally. |
+| Besiege<br>Steam `346010` / `25434581` · game `v1.91-25490` | Launches; machine blueprints save and load. |
+| Black Book<br>Steam `1138660` / `19471056` · Mac `1.0.212 (0)` | Launches; manual saving and loading work. |
+| Blasphemous<br>Steam `774361` / `20206233` · Mac `4.0.67 - DLC3 (0)` | Launches; saving and loading work. |
+| Borderlands: The Pre-Sequel<br>Steam `261640` / `9212029` · Mac `1.0.7 (133511)` | Launches; Save and Quit and Continue work. |
+| Botanicula<br>Steam `207690` / `3893650` · Mac `1.2.0`, game data `1.2.1` | Launches; saves and loads progress locally. |
+| Caster<br>Steam `29800` / `52238` · Mac `1.3.2` | Launches; pilot profiles save and load. |
+| Chair Simulator<br>Steam `1610870` / `6683289` · Mac `1.0.2 (0)` | Launches; saves on quit and resumes. |
+| Colin McRae Rally<br>Steam `287340` / `294142` · Unity `4.3.4f1` | Saving and loading work; Play retest pending. |
+| Counter-Strike 1.6<br>Steam `10` / `12934623` | Offline play works with the arm64 engine. |
+| Counter-Strike: Condition Zero<br>Steam `80` / `12934630` | Launches; campaign progress saves and loads. |
+| DiRT 3 Complete Edition<br>Steam `321040` / `3617310` · Mac `1.0.3 (92701.18470.3)` | Launches with Steam; profiles save and load. |
+| DiRT Showdown<br>Steam `201700` / `766171` · Mac `1.1.1` | Launches; player profiles save and load. |
+| Finding Paradise<br>Steam `337340` / `5744676` · Mac `1.0` | Launches; saving and loading work. |
+| GRID (boxed DVD edition)<br>Mac `1.0 (32756)` · Feral version type `0` | Launches offline; profiles save and load. |
+| GRID (standalone, extracted data)<br>Mac `1.0 (32756)` | Launches; race records save and load. |
+| GRID 2<br>Steam `44350` / `386216` · Mac `1.0 (60249.16319)` | Launches fullscreen; profiles save and load. |
+| Half-Life<br>Steam `70` / `15961492` | Launches with arm64 engine; quicksaves work. |
+| Kingdom: Classic<br>Steam `368230` / `1062187` · Unity `5.3.4f1` | Launches; saves on quit and resumes. |
+| LEGO Batman 3: Beyond Gotham<br>Steam `313690` / `18924960` · Mac `1.0.3 (86106.17767.3)` | Windowed launch; saving and loading work. |
+| LEGO Marvel Super Heroes<br>Steam `249130` / `329428` · Mac `1.0.1` | Launches; saving and loading work. |
+| LEGO Star Wars: The Complete Saga<br>Steam `32440` / `1017673` · Mac `1.2.1 (124676.25672)` | Windowed launch; saving and loading work. |
+| LEGO The Hobbit<br>Steam `285160` / `475949` · Mac `1.0 (84019.17378)` | Windowed launch; campaign slots save and load. |
+| Pikuniku<br>Steam `572890` / `3541072` · Mac `1.0.5` | Launches; saves and resumes at checkpoints. |
+| Pixel Heroes: Byte & Magic<br>Steam `338320` / `25388759` · Mac `2.015` | Launches; campaign progress saves and loads. |
+| Sid Meier’s Civilization IV<br>Steam `34440` / `494450` · Mac `1.74` | Launches; autosaves can be loaded. |
+| The Great Perhaps<br>Steam `1016930` / `4085964` · game `1.32.14` | Launches; saves and resumes at checkpoints. |
+| The Mooseman<br>Steam `574310` / `7101059` · Mac `1.0` | Launches; saves and loads progress locally. |
+| Thomas Was Alone<br>Steam `220780` / `309510` · Unity `4.3.1f1` | Launches; saves and resumes level progress. |
+| Titan Souls<br>Steam `297130` / `587886` · Mac `1.0` | Launches; saving and loading work. |
+| To the Moon<br>Steam `206440` / `18106243` · Mac `1.0` | Launches; main story saves and loads. |
+| Windward<br>Steam `326410` / `1897873` · Unity `4.7.0f1` | Launches; solo campaigns save and load. |
 
 ### Recommended settings and logs
 
