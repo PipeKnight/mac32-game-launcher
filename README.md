@@ -16,42 +16,42 @@ These 36 Mac editions are listed in the launcher catalog through [Preview 23](ht
 
 | Game | Status |
 | --- | --- |
-| A Story About My Uncle<br>Steam `278360` / `1822049` · Mac `1.1` | Rosetta. **Continue** restored the opening checkpoint in a fresh process. Launcher **Play** and normal exit verified. |
-| Amnesia: A Machine for Pigs<br>Steam `239200` / `1648011` · Mac `1.0.3` | **Play** opened the profile selector. Played **Waking the Doll’s House**, reloaded its autosave and quit normally. |
-| Amnesia: The Dark Descent<br>Steam `57300` / `12590639` · Mac `1.3.1` | Played the Rainy Hall in a window, reloaded its autosave and quit normally. Launcher **Play** verified. |
-| Assassin’s Creed II<br>Steam `33230` / `1843459` · Mac `1.0.0 (25)` | **Play** uses the original Steam ownership check. Story Mode created and reloaded the **Desmond · Abstergo** save. Normal exit verified. |
-| Baba Is You<br>Steam `736260` / `24529734` · Mac `1.0.0.0`, in-game `483` | Rosetta. **Continue Playing** restored Slot 1 after level `00`, including the reward and the path to `01`. Saves are local; Steam Cloud and achievements are unavailable. |
-| Besiege<br>Steam `346010` / `25434581` · game `v1.91-25490` | Rosetta with Steam. Saved a machine in Ancient Grounds and loaded it in a fresh process. Launcher **Play** and normal exit verified. |
-| Black Book<br>Steam `1138660` / `19471056` · Mac `1.0.212 (0)` | Rosetta with Steam. **Load Game** restored the **Road to the Crossroads** manual save. Both window modes and normal exit verified. |
-| Blasphemous<br>Steam `774361` / `20206233` · Mac `4.0.67 - DLC3 (0)` | Rosetta with Steam. **Continue** restored Brotherhood of the Silent Sorrow from a `0.1%` slot. Both window modes and normal exit verified. |
-| Borderlands: The Pre-Sequel<br>Steam `261640` / `9212029` · Mac `1.0.7 (133511)` | The signed launcher reached the title screen. A separate playtest used **Save and Quit** and restored Athena at the **Welcome to Helios** checkpoint. |
-| Botanicula<br>Steam `207690` / `3893650` · Mac `1.2.0`, game data `1.2.1` | Rosetta. **Load** restored the opening branch from a manual slot. Both window modes verified. Saves are local; Steam achievements are unavailable. |
-| Caster<br>Steam `29800` / `52238` · Mac `1.3.2` | Created and reloaded a local pilot and quit through the game menu. Launcher **Play** reached the title menu. |
-| Chair Simulator<br>Steam `1610870` / `6683289` · Mac `1.0.2 (0)` | Rosetta. **Continue** restored Bingo Bob and his first chair after saving on quit. Both window modes and normal exit verified. |
-| Colin McRae Rally<br>Steam `287340` / `294142` · Unity `4.3.4f1` | Finished **Australia Stage 1** and restored the standings and `07:06.79` time in a fresh process. A repeat **Play** test with the original Mac installation is pending. |
-| Counter-Strike 1.6<br>Steam `10` / `12934623` | Played an offline `de_dust2` round and restored player settings. Requires the separately installed arm64 engine. Steam matchmaking is unverified. |
-| Counter-Strike: Condition Zero<br>Steam `80` / `12934630` | Original Mac engine. **Easy Missions (Continue)** restored the campaign profile and Dust. Launcher **Play** and normal exit verified. |
-| DiRT 3 Complete Edition<br>Steam `321040` / `3617310` · Mac `1.0.3 (92701.18470.3)` | **Play** with Steam reached Aspen — Lakeside. Created and reloaded a separate in-game profile and quit normally. The Low preset with **Distant Vehicles = Medium** was checked in-game. |
-| DiRT Showdown<br>Steam `201700` / `766171` · Mac `1.1.1` | Finished the Nevada prologue and restored **SPY+ Pro** from an isolated profile. Normal exit verified. **Audio is muted in the launcher profile.** |
-| Finding Paradise<br>Steam `337340` / `5744676` · Mac `1.0` | Rosetta. Reloaded Watts’s parking-lot save. Launcher **Play** and normal exit verified; the legacy `GameOver.mid` effect is unavailable. |
-| GRID (boxed DVD edition)<br>Mac `1.0 (32756)` · Feral version type `0` | Tested offline in a window with the original data image. Drove Okutama, restored **Player One** on restart and quit normally. |
-| GRID (standalone, extracted data)<br>Mac `1.0 (32756)` | Finished **Okutama Sprint Circuit** and restored a `01:38.13` personal best. **Play** opens Feral’s original options window. |
-| GRID 2<br>Steam `44350` / `386216` · Mac `1.0 (60249.16319)` | Finished an offline event. In Preview 15, fullscreen **Play** created and reloaded the isolated **PLAYER ONE** profile and quit normally. |
-| Half-Life<br>Steam `70` / `15961492` | **Play** uses a separately installed arm64 engine with original Steam data. Started a new game and reloaded the **Anomalous Materials** quicksave. |
-| Kingdom: Classic<br>Steam `368230` / `1062187` · Unity `5.3.4f1` | **Save + Quit** returned normally; a fresh process restored the queen and crest. Activate the game window if startup pauses. |
-| LEGO Batman 3: Beyond Gotham<br>Steam `313690` / `18924960` · Mac `1.0.3 (86106.17767.3)` | Reloaded Slot 1 (`0.0%`) and moved in **Pursuers in the Sewers**. Windowed **Play** and **Quit to Finder** verified. |
-| LEGO Marvel Super Heroes<br>Steam `249130` / `329428` · Mac `1.0.1` | Used the 32-bit Ports loader with the original Steam installation. Created and reloaded Slot 1 (`0.0%`); launcher **Play** and normal exit verified. |
-| LEGO Star Wars: The Complete Saga<br>Steam `32440` / `1017673` · Mac `1.2.1 (124676.25672)` | The mac32 playtest completed **Negotiations** and restored **Game 1 (0.9%)**. Windowed **Play** verified in Preview 4. |
-| LEGO The Hobbit<br>Steam `285160` / `475949` · Mac `1.0 (84019.17378)` | Played **Erebor!** and reloaded the initial Slot 1 (`0.0%`) with **Load Successful**. Windowed **Play** verified; in-chapter checkpoints were not tested. |
-| Pikuniku<br>Steam `572890` / `3541072` · Mac `1.0.5` | Rosetta. **Continue** restored the opening cave and the **Wake up** prompt. Fullscreen **Play** and normal exit verified. |
-| Pixel Heroes: Byte & Magic<br>Steam `338320` / `25388759` · Mac `2.015` | Rosetta with Steam. Created and restored the Pixton campaign save. Launcher **Play** and normal exit verified. |
-| Sid Meier’s Civilization IV<br>Steam `34440` / `494450` · Mac `1.74` | Reopened the `4000 BC` autosave in a fresh process. Both window modes, digital menu audio and normal exit verified. |
-| The Great Perhaps<br>Steam `1016930` / `4085964` · game `1.32.14` | Rosetta with OpenGL. **Continue** restored the Buzludzha checkpoint. The in-game **Exit** works in the tested profile. |
-| The Mooseman<br>Steam `574310` / `7101059` · Mac `1.0` | **Continue** restored the opening checkpoint from the local save. Fullscreen **Play** and normal exit verified. |
-| Thomas Was Alone<br>Steam `220780` / `309510` · Unity `4.3.1f1` | Finished the first portal, then **Resume** reopened level `0.2`. Fullscreen **Play** and normal exit verified in Preview 17. |
-| Titan Souls<br>Steam `297130` / `587886` · Mac `1.0` | Rosetta. Created and reloaded Slot 1 in the opening area. Both window modes and normal exit verified. |
-| To the Moon<br>Steam `206440` / `18106243` · Mac `1.0` | Rosetta. **File 1** restored Eva at the foot of the forest stairs. Launcher **Play** and normal exit verified for the main game. |
-| Windward<br>Steam `326410` / `1897873` · Unity `4.7.0f1` | Tested single-player in the starting port. **Continue** restored the campaign; launcher **Play** and normal exit verified. |
+| A Story About My Uncle<br>Steam `278360` / `1822049` · Mac `1.1` | Resumed the opening checkpoint. |
+| Amnesia: A Machine for Pigs<br>Steam `239200` / `1648011` · Mac `1.0.3` | Reloaded the Doll’s House autosave. |
+| Amnesia: The Dark Descent<br>Steam `57300` / `12590639` · Mac `1.3.1` | Reloaded the Rainy Hall autosave. |
+| Assassin’s Creed II<br>Steam `33230` / `1843459` · Mac `1.0.0 (25)` | Saved and reloaded Desmond at Abstergo. |
+| Baba Is You<br>Steam `736260` / `24529734` · Mac `1.0.0.0`, in-game `483` | Reloaded progress after level `00`. |
+| Besiege<br>Steam `346010` / `25434581` · game `v1.91-25490` | Saved and reloaded a machine. |
+| Black Book<br>Steam `1138660` / `19471056` · Mac `1.0.212 (0)` | Reloaded Road to the Crossroads. |
+| Blasphemous<br>Steam `774361` / `20206233` · Mac `4.0.67 - DLC3 (0)` | Reloaded the Brotherhood checkpoint. |
+| Borderlands: The Pre-Sequel<br>Steam `261640` / `9212029` · Mac `1.0.7 (133511)` | Reloaded the Welcome to Helios checkpoint. |
+| Botanicula<br>Steam `207690` / `3893650` · Mac `1.2.0`, game data `1.2.1` | Saved and reloaded the opening branch. |
+| Caster<br>Steam `29800` / `52238` · Mac `1.3.2` | Created and reloaded a pilot. |
+| Chair Simulator<br>Steam `1610870` / `6683289` · Mac `1.0.2 (0)` | Reloaded Bingo Bob and his first chair. |
+| Colin McRae Rally<br>Steam `287340` / `294142` · Unity `4.3.4f1` | Reloaded rally results; launcher retest pending. |
+| Counter-Strike 1.6<br>Steam `10` / `12934623` | Offline rounds work with the arm64 engine. |
+| Counter-Strike: Condition Zero<br>Steam `80` / `12934630` | Resumed the campaign at Dust. |
+| DiRT 3 Complete Edition<br>Steam `321040` / `3617310` · Mac `1.0.3 (92701.18470.3)` | Raced at Aspen and reloaded the profile. |
+| DiRT Showdown<br>Steam `201700` / `766171` · Mac `1.1.1` | Finished Nevada and reloaded the profile. |
+| Finding Paradise<br>Steam `337340` / `5744676` · Mac `1.0` | Reloaded Watts’s parking-lot save. |
+| GRID (boxed DVD edition)<br>Mac `1.0 (32756)` · Feral version type `0` | Raced offline and reloaded Player One. |
+| GRID (standalone, extracted data)<br>Mac `1.0 (32756)` | Restored the Okutama personal best. |
+| GRID 2<br>Steam `44350` / `386216` · Mac `1.0 (60249.16319)` | Raced offline and reloaded the player profile. |
+| Half-Life<br>Steam `70` / `15961492` | Reloaded Anomalous Materials with the arm64 engine. |
+| Kingdom: Classic<br>Steam `368230` / `1062187` · Unity `5.3.4f1` | Restored the queen and crest. |
+| LEGO Batman 3: Beyond Gotham<br>Steam `313690` / `18924960` · Mac `1.0.3 (86106.17767.3)` | Reloaded Slot 1 and entered the sewers. |
+| LEGO Marvel Super Heroes<br>Steam `249130` / `329428` · Mac `1.0.1` | Created and reloaded Slot 1. |
+| LEGO Star Wars: The Complete Saga<br>Steam `32440` / `1017673` · Mac `1.2.1 (124676.25672)` | Finished Negotiations and reloaded the save. |
+| LEGO The Hobbit<br>Steam `285160` / `475949` · Mac `1.0 (84019.17378)` | Reloaded the opening Erebor save. |
+| Pikuniku<br>Steam `572890` / `3541072` · Mac `1.0.5` | Resumed in the opening cave. |
+| Pixel Heroes: Byte & Magic<br>Steam `338320` / `25388759` · Mac `2.015` | Reloaded the Pixton campaign save. |
+| Sid Meier’s Civilization IV<br>Steam `34440` / `494450` · Mac `1.74` | Reopened the `4000 BC` autosave. |
+| The Great Perhaps<br>Steam `1016930` / `4085964` · game `1.32.14` | Resumed at the Buzludzha checkpoint. |
+| The Mooseman<br>Steam `574310` / `7101059` · Mac `1.0` | Reloaded the opening checkpoint. |
+| Thomas Was Alone<br>Steam `220780` / `309510` · Unity `4.3.1f1` | Resumed at level `0.2`. |
+| Titan Souls<br>Steam `297130` / `587886` · Mac `1.0` | Created and reloaded Slot 1. |
+| To the Moon<br>Steam `206440` / `18106243` · Mac `1.0` | Reloaded the forest stairs save. |
+| Windward<br>Steam `326410` / `1897873` · Unity `4.7.0f1` | Saved and resumed a single-player campaign. |
 
 ### Recommended settings and logs
 
