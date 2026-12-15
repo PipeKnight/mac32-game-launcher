@@ -12,7 +12,7 @@ A native Apple silicon launcher for selected Intel Mac games. It runs original i
 
 ## Supported Games
 
-These 37 Mac editions are listed in the launcher catalog through [Preview 24](https://github.com/PipeKnight/mac32-game-launcher/tree/8f5aa9751bc1c441336d03d38498099bf9545627). They were tested on Apple M4 with macOS 15.7.7. Steam numbers are **App ID / build ID**. Status summarizes launch and save support for the tested edition.
+These 37 Mac editions are listed in the [Preview 25](https://github.com/PipeKnight/mac32-game-launcher/tree/a9910ff7522c0691fada197dd9c59b90eeb46fa2) catalog. They were tested on Apple M4 with macOS 15.7.7. Steam numbers are **App ID / build ID**. Status summarizes launch and save support for the tested edition.
 
 | Game | Status |
 | --- | --- |
