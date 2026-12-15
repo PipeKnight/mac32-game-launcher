@@ -2,6 +2,10 @@
 
 A native Apple silicon launcher for selected Intel Mac games. It runs original installations through mac32 for i386, Rosetta for x86-64, or a native engine where one is supported. Steam editions use the installed Steam client where required.
 
+**[Download Preview 25 for Apple silicon](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.1.0)** · [DMG](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.1.0/Mac32-Game-Launcher-Preview-25.dmg) · [ZIP](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.1.0/Mac32-Game-Launcher-Preview-25.zip) · [SHA-256](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.1.0/SHA256SUMS)
+
+Requires macOS 15 or later and Rosetta. Open the DMG and drag the app to Applications, or extract the ZIP. Both contain the same ad-hoc signed, unnotarized app. Games are not included.
+
 ## Play
 
 1. Install the original Mac game. For a Steam edition, keep Steam open and signed in.
@@ -72,7 +76,7 @@ resolution and aspect ratio. Borderlands keeps its original startup settings.
 
 Use **Show Logs** in the launcher. Each session is under `~/Library/Logs/Mac32 Game Launcher/`, with a game-specific helper identity and a `session.log`.
 
-**Check for Updates** uses your existing GitHub CLI sign-in to check the private repository for published stable versions. It can open the release page for a newer version.
+**Check for Updates** uses your existing GitHub CLI sign-in to check for published stable versions. It can open the release page for a newer version.
 
 ## Build from source
 
@@ -92,7 +96,7 @@ The build incorporates selected fixes from [Jayson Virissimo’s mac32 fork](htt
 
 The signed helper runs 13 i386 tests during a normal build, including a check of HID manager and device bindings. Set `MAC32_TEST_CARBON_UI=1` when building in a dedicated desktop session to run 23 more checks, including keyboard and mouse delivery, alert windows, cursor handoff and borderless fullscreen. These tests briefly bring their own windows to the foreground.
 
-The mac32 runtime retains its upstream GPL-3.0-or-later license; its source, patch references and third-party notices are available from the pinned build inputs. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
+The [Preview 25 runtime source archive](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.1.0/Mac32-Preview-25-Runtime-Source.tar.gz) contains both modified mac32 programs under GPL-3.0-or-later, with the patches already applied, the LLVM library sources, third-party notices and a standalone build script. Extract to a path without spaces and run `bash build.sh` in the extracted directory. Building these components does not require the private game profiles. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
 
 The Intel helper allows dynamic loading of Valve's signed Steam client library from the user's installation. mac32 checks its Valve code-signing requirement before loading it. The native launcher keeps standard library validation.
 
