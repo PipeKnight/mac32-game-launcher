@@ -365,7 +365,7 @@ struct PreparedGame: Sendable {
             PixelHeroesProfile.steam, ConditionZeroProfile.steam, TitanSoulsProfile.steam,
             ASAMUProfile.steam, PikunikuProfile.steam, GreatPerhapsProfile.steam, BlackBookProfile.steam,
             GameProfileCatalog.thomasWasAlone, BabaIsYouProfile.steam, BlasphemousProfile.steam,
-            BotaniculaProfile.steam,
+            BotaniculaProfile.steam, ChildrenOfMortaProfile.steam,
         ].contains(profile)
         let relaunch = isolatedRelaunch ? #"(deny process-exec (literal "/usr/bin/open"))"# : ""
         let preferences = profile.usesHelperPreferences ? "" :
