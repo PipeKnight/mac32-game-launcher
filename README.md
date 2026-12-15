@@ -90,7 +90,7 @@ The full build also needs `MAC32_CIV4_RUNTIME` (the `Mac32.app` produced by [the
 
 The build incorporates selected fixes from [Jayson Virissimo’s mac32 fork](https://github.com/jaysonvirissimo/mac32/tree/8d8f1362b96db602dc31dc73b475b512891edf8f) for Carbon windows and input, C++, CoreFoundation, OpenGL, audio, video, formatting, compression and semaphores. The [DXHR Mac Launcher](https://github.com/jaysonvirissimo/dxhr-mac-launcher) is the reference for detecting the Steam Director’s Cut edition.
 
-The signed helper runs 12 i386 tests during a normal build. Set `MAC32_TEST_CARBON_UI=1` when building in a dedicated desktop session to run 23 more checks, including keyboard and mouse delivery, alert windows, cursor handoff and borderless fullscreen. These tests briefly bring their own windows to the foreground.
+The signed helper runs 13 i386 tests during a normal build, including a check of HID manager and device bindings. Set `MAC32_TEST_CARBON_UI=1` when building in a dedicated desktop session to run 23 more checks, including keyboard and mouse delivery, alert windows, cursor handoff and borderless fullscreen. These tests briefly bring their own windows to the foreground.
 
 The mac32 runtime retains its upstream GPL-3.0-or-later license; its source, patch references and third-party notices are available from the pinned build inputs. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
 
