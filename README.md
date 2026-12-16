@@ -1,8 +1,8 @@
 # Mac32 Game Launcher
 
-A native Apple silicon launcher for selected Intel Mac games. It runs original installations through mac32 for i386, Rosetta for x86-64, or a native engine where one is supported. Steam editions use the installed Steam client where required.
+A native Apple silicon launcher for 32-bit Intel Mac games. It runs the original i386 game code through mac32 or the 32-bit Ports loader under Rosetta.
 
-**[Download Preview 25 for Apple silicon](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.1.0)** · [DMG](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.1.0/Mac32-Game-Launcher-Preview-25.dmg) · [ZIP](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.1.0/Mac32-Game-Launcher-Preview-25.zip) · [SHA-256](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.1.0/SHA256SUMS)
+**[Download Preview 31 for Apple silicon](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.2.0)** · [DMG](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.0/Mac32-Game-Launcher-Preview-31.dmg) · [ZIP](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.0/Mac32-Game-Launcher-Preview-31.zip) · [SHA-256](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.0/SHA256SUMS)
 
 Requires macOS 15 or later and Rosetta. Open the DMG and drag the app to Applications, or extract the ZIP. Both contain the same ad-hoc signed, unnotarized app. Games are not included.
 
@@ -12,51 +12,35 @@ Requires macOS 15 or later and Rosetta. Open the DMG and drag the app to Applica
 2. Open **Mac32 Game Launcher**. Click **Choose Game…**, drop the game's `.app` from Finder, or select a Mac bundle in **Installed Steam Games…**. The Steam picker reads the default library and additional libraries Steam lists in `libraryfolders.vdf`.
 3. The launcher identifies the Mac edition and loads its launch profile. Review any optional settings and click **Play**. Keep the original installation layout, including adjacent game data.
 
-**Supported Games…** lists the Mac editions available in your build. Use **Request Another Game…** from that list for a missing title. An unsupported build is shown in red, with **Create GitHub Issue…** to start a draft with the detected bundle ID, version, architecture and executable hash when available. The launcher doesn’t include your local path or send the report for you.
+**Supported Games…** lists the verified 32-bit editions. **Installed Steam Games…** is a separate inventory of local installations. Use **Request Another Game…** for a missing title. An unsupported build is shown in red, with **Create GitHub Issue…** to start a draft with the detected bundle ID, version, architecture and executable hash when available. The launcher doesn’t include your local path or send the report for you.
 
 ## Supported Games
 
-The [Preview 25 download](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.1.0) includes 37 editions. The development branch includes 38. Tested on Apple M4 with macOS 15.7.7. Steam numbers are **App ID / build ID**.
+Preview 31 (v0.2.0) lists **22 Mac editions** that run the game's 32-bit executable. Tested on Apple M4 with macOS 15.7.7. Steam numbers are **App ID / build ID**.
 
 | Game | Status |
 | --- | --- |
-| A Story About My Uncle<br>Steam `278360` / `1822049` · Mac `1.1` | Launches; saves and resumes at checkpoints. |
-| Amnesia: A Machine for Pigs<br>Steam `239200` / `1648011` · Mac `1.0.3` | Autosave and resume work. Optional intro skip in 29. |
-| Amnesia: The Dark Descent<br>Steam `57300` / `12590639` · Mac `1.3.1` | Autosave and resume work. Optional intro skip in 29. |
+| Amnesia: A Machine for Pigs<br>Steam `239200` / `1648011` · Mac `1.0.3` | Autosave and resume work. Optional intro skip. |
+| Amnesia: The Dark Descent<br>Steam `57300` / `12590639` · Mac `1.3.1` | Autosave and resume work. Optional intro skip. |
 | Assassin’s Creed II<br>Steam `33230` / `1843459` · Mac `1.0.0 (25)` | Launches with Steam; Story Mode saves and loads. |
-| Baba Is You<br>Steam `736260` / `24529734` · Mac `1.0.0.0` (`483`) | Launches; saves and loads progress locally. |
-| Besiege<br>Steam `346010` / `25434581` · `v1.91-25490` | Launches; machine blueprints save and load. |
-| Black Book<br>Steam `1138660` / `19471056` · Mac `1.0.212 (0)` | Launches; manual saving and loading work. |
-| Blasphemous<br>Steam `774361` / `20206233` · Mac `4.0.67 - DLC3 (0)` | Launches; saving and loading work. |
 | Borderlands: The Pre-Sequel<br>Steam `261640` / `9212029` · Mac `1.0.7 (133511)` | Launches; Save and Quit and Continue work. |
-| Botanicula<br>Steam `207690` / `3893650` · Mac `1.2.0` (`1.2.1`) | Launches; saves and loads progress locally. |
 | Caster<br>Steam `29800` / `52238` · Mac `1.3.2` | Launches; pilot profiles save and load. |
-| Chair Simulator<br>Steam `1610870` / `6683289` · Mac `1.0.2 (0)` | Launches; saves on quit and resumes. |
-| Children of Morta<br>Steam `330020` / `8334433` · Mac `1.0 (0)` | Launches with Steam; saves and loads locally. |
 | Colin McRae Rally<br>Steam `287340` / `294142` · Unity `4.3.4f1` | Saving and loading work; Play retest pending. |
-| Counter-Strike 1.6<br>Steam `10` / `12934623` | Offline play works with the arm64 engine. |
 | Counter-Strike: Condition Zero<br>Steam `80` / `12934630` | Launches; campaign progress saves and loads. |
-| Deus Ex: Human Revolution – Director’s Cut<br>Steam `238010` / `235963` · Mac `1.0 (1.0)` | Local saves and loading work. Preview 30 restores colour after the intro on M4. |
+| Deus Ex: Human Revolution – Director’s Cut<br>Steam `238010` / `235963` · Mac `1.0 (1.0)` | Local saves and loading work. Colour restored after the intro on M4. |
 | DiRT 3 Complete Edition<br>Steam `321040` / `3617310` · Mac `1.0.3 (92701.18470.3)` | Launches with Steam; profiles save and load. |
 | DiRT Showdown<br>Steam `201700` / `766171` · Mac `1.1.1` | Launches; player profiles save and load. |
-| Finding Paradise<br>Steam `337340` / `5744676` · Mac `1.0` | Launches; saving and loading work. |
 | GRID (boxed DVD edition)<br>Mac `1.0 (32756)` · Feral type `0` | Launches offline; profiles save and load. |
 | GRID (standalone, extracted data)<br>Mac `1.0 (32756)` | Launches; race records save and load. |
 | GRID 2<br>Steam `44350` / `386216` · Mac `1.0 (60249.16319)` | Launches fullscreen; profiles save and load. |
-| Half-Life<br>Steam `70` / `15961492` | Launches with arm64 engine; quicksaves work. |
 | Kingdom: Classic<br>Steam `368230` / `1062187` · Unity `5.3.4f1` | Launches; saves on quit and resumes. |
 | LEGO Batman 3: Beyond Gotham<br>Steam `313690` / `18924960` · Mac `1.0.3 (86106.17767.3)` | Windowed launch; saving and loading work. |
 | LEGO Marvel Super Heroes<br>Steam `249130` / `329428` · Mac `1.0.1` | Launches; saving and loading work. |
 | LEGO Star Wars: The Complete Saga<br>Steam `32440` / `1017673` · Mac `1.2.1 (124676.25672)` | Windowed launch; saving and loading work. |
 | LEGO The Hobbit<br>Steam `285160` / `475949` · Mac `1.0 (84019.17378)` | Windowed launch; campaign slots save and load. |
-| Pikuniku<br>Steam `572890` / `3541072` · Mac `1.0.5` | Launches; saves and resumes at checkpoints. |
-| Pixel Heroes: Byte & Magic<br>Steam `338320` / `25388759` · Mac `2.015` | Launches; campaign progress saves and loads. |
 | Sid Meier’s Civilization IV<br>Steam `34440` / `494450` · Mac `1.74` | Launches; autosaves can be loaded. |
-| The Great Perhaps<br>Steam `1016930` / `4085964` · `1.32.14` | Launches; saves and resumes at checkpoints. |
 | The Mooseman<br>Steam `574310` / `7101059` · Mac `1.0` | Launches; saves and loads progress locally. |
 | Thomas Was Alone<br>Steam `220780` / `309510` · Unity `4.3.1f1` | Launches; saves and resumes level progress. |
-| Titan Souls<br>Steam `297130` / `587886` · Mac `1.0` | Launches; saving and loading work. |
-| To the Moon<br>Steam `206440` / `18106243` · Mac `1.0` | Launches; main story saves and loads. |
 | Windward<br>Steam `326410` / `1897873` · Unity `4.7.0f1` | Launches; solo campaigns save and load. |
 
 ### Recommended settings and logs
@@ -68,14 +52,15 @@ desktop size for a fresh profile or a nearby available size if the saved
 resolution is unavailable. Use the original graphics controls to change
 resolution and aspect ratio. Borderlands keeps its original startup settings.
 
-- **Both Amnesia games (Preview 29):** **Skip startup videos** goes straight to Profiles, bypassing the welcome and brightness screens. Adjust gamma in Options. With the box unchecked in **A Machine for Pigs**, wait for the brightness screen before pressing Return on first launch. Rapid presses during the intro caused a crash in one test.
+- **Both Amnesia games:** **Skip startup videos** goes straight to Profiles, bypassing the welcome and brightness screens. Adjust gamma in Options. With the box unchecked in **A Machine for Pigs**, wait for the brightness screen before pressing Return on first launch. Rapid presses during the intro caused a crash in one test.
+- **Deus Ex: Human Revolution – Director’s Cut:** **Show frame rate** enables the game's own overlay. The launcher disables postprocessing and antialiasing and restores colour after the opening movie on M4. Saves are local to the launcher profile.
 - **DiRT 3 Complete Edition:** **Skip startup videos** starts checked. The game defaults to fullscreen; **Run in a window** and **Enable Adaptive Triggers** are optional. **Apply recommended settings** uses a `1512 × 982` window, mostly Low detail, **Distant Vehicles = Medium** for cockpit steering-wheel animation, and MSAA off. It requires the tested desktop size and existing Feral preferences. The backup `dirt3-preferences.before.xml` is beside the session log; close the game before restoring it to `~/Library/Application Support/Feral Interactive/DiRT 3 Complete Edition/Preferences Data`.
 - **GRID (extracted data):** the launcher turns off GRID’s legacy startup update check. If it changes an existing file, the original is backed up as `grid-preferences.before.xml` beside the session log. Use the original Feral options window for graphics settings. If the game window stays behind the launcher, activate GRID from the Dock.
 - **GRID 2:** **Apply recommended settings** sets fullscreen `1512 × 982`, Low quality and 2× MSAA on the tested Retina desktop. It requires GRID 2 to have created its preferences. The launcher backs up `Preferences Data` as `grid2-preferences.before.xml` beside the session log. To undo the preset, close the game and restore that backup to `~/Library/Application Support/Feral Interactive/Grid 2/Preferences Data`.
 - GRID 2’s separate Cloth and Water switch disables tessellation in an existing graphics XML without changing its resolution or AA. It backs up the XML as `hardware_settings_config.before.xml`; restore it to `HardwareSettings/hardware_settings_config.xml` inside the GRID 2 settings directory. Both switches start off. You can also set Cloth and Water to **Low** in-game.
 - **Borderlands and the Unity games:** use the original graphics controls. The game card lists tested settings for each edition.
 
-After Play, **Session Report…** (Preview 27) shows the edition, launcher and OS versions, runtime, selected options and exit result. Copy these details into a bug report. **Show Logs** opens the local logs under `~/Library/Logs/Mac32 Game Launcher/`. The raw `session.log` can include personal information and is excluded from the report.
+After Play, **Session Report…** shows the edition, launcher and OS versions, runtime, selected options and exit result. Copy these details into a bug report. **Show Logs** opens the local logs under `~/Library/Logs/Mac32 Game Launcher/`. The raw `session.log` can include personal information and is excluded from the report.
 
 **Check for Updates** uses your existing GitHub CLI sign-in to check for published stable versions. It can open the release page for a newer version.
 
@@ -95,11 +80,11 @@ The full build also needs `MAC32_CIV4_RUNTIME` (the `Mac32.app` produced by [the
 
 The build incorporates selected fixes from [Jayson Virissimo’s mac32 fork](https://github.com/jaysonvirissimo/mac32/tree/eb66515f390886b80299943afaa1ce278d295c29) for Carbon windows and input, Objective-C, C++, CoreFoundation, OpenGL, audio, video, formatting, compression and semaphores. His [DXHR Mac Launcher](https://github.com/jaysonvirissimo/dxhr-mac-launcher) informed edition detection, Feral’s **Show frame rate** option, session reports and archive checks.
 
-The signed helper runs 28 i386 tests during a normal build. They include local Apple Events, Carbon file operations in a disposable directory, extended-precision numbers, locale data, font metrics and HID bindings. Set `MAC32_TEST_CARBON_UI=1` when building in a dedicated desktop session to run 23 more checks, including keyboard and mouse delivery, alert windows, cursor handoff and borderless fullscreen. These tests briefly bring their own windows to the foreground.
+The signed helper runs 34 i386 tests during a normal build. They include OpenGL colour masks, OpenCL, local Apple Events, Carbon file operations, extended-precision numbers, locale data, font metrics and HID bindings. Set `MAC32_TEST_CARBON_UI=1` when building in a dedicated desktop session to run 24 more checks, including keyboard and mouse delivery, alert windows, cursor handoff and borderless fullscreen. These tests briefly bring their own windows to the foreground.
 
 Run `bash tests/check-archive.sh "/path/to/Mac32 Game Launcher.app"` to check a local ZIP round trip, including the extracted app’s signature, runtime digests, notices and build paths.
 
-The [Preview 25 runtime source archive](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.1.0/Mac32-Preview-25-Runtime-Source.tar.gz) contains both modified mac32 programs under GPL-3.0-or-later, with the patches already applied, the LLVM library sources, third-party notices and a standalone build script. Extract to a path without spaces and run `bash build.sh` in the extracted directory. Building these components does not require the private game profiles. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
+The [Preview 31 runtime source archive](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.0/Mac32-Preview-31-Runtime-Source.tar.gz) contains both modified mac32 programs under GPL-3.0-or-later, with the patches already applied, the LLVM library sources, third-party notices and a standalone build script. Extract to a path without spaces and run `bash build.sh` in the extracted directory. Building these components does not require the private game profiles. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
 
 The Intel helper allows dynamic loading of Valve's signed Steam client library from the user's installation. mac32 checks its Valve code-signing requirement before loading it. The native launcher keeps standard library validation.
 
@@ -109,6 +94,7 @@ After building, compile the smoke runner and pass any installed supported bundle
 
 ```sh
 bash build.sh --smoke
+build/smoke --supported-games README.md
 build/smoke --steam-library
 build/smoke "/absolute/path/to/Grid 2.app"
 build/smoke --grid-editions "/Applications/GRID.app" "/Applications/GRID™ 2.app"

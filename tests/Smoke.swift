@@ -15,6 +15,8 @@ enum Smoke {
     static func run() throws {
         let args = Array(CommandLine.arguments.dropFirst())
         switch args.first {
+        case "--supported-games" where args.count == 2:
+            try checkSupportedGames(readme: args[1])
         case "--steam-library" where args.count == 1 || args.count == 2:
             try checkSteamLibrary()
             if args.count == 2 {
@@ -239,6 +241,35 @@ enum Smoke {
             }
             print("Smoke checks passed.")
         }
+    }
+
+    static func checkSupportedGames(readme: String) throws {
+        let text = try String(contentsOfFile: readme, encoding: .utf8)
+        guard let heading = text.range(of: "\n## Supported Games\n") else {
+            throw LauncherError("README has no Supported Games section.")
+        }
+        let rows = text[heading.upperBound...].split(separator: "\n")
+            .prefix { !$0.hasPrefix("#") }
+            .filter { $0.hasPrefix("|") && $0 != "| Game | Status |" && $0 != "| --- | --- |" }
+        let games = GameProfileCatalog.supported
+        try expect(!games.isEmpty && rows.count == games.count, "README and Supported Games have the same size")
+        try expect(Set(games.map(\.helperID)).count == games.count, "each edition has a distinct list ID")
+        for (row, game) in zip(rows, games) {
+            try expect(!game.experimental && game.runtime.requiredArchitecture == "i386"
+                       && game.runtime != .nativeDataEngine, "\(game.name) runs a 32-bit game executable")
+            let title = game.name.replacingOccurrences(of: "|", with: "\\|")
+            if let id = game.steamID, let build = game.steamBuild {
+                try expect(row.hasPrefix("| \(title)<br>Steam `\(id)` / `\(build)`"),
+                           "README matches \(game.name) · \(game.editionLabel)")
+            } else {
+                let edition = game.localEdition ?? "Standalone"
+                try expect(game.steamID == nil && row.lowercased().hasPrefix("| \(title) (\(edition)".lowercased())
+                           && row.contains("`\(game.version) (\(game.build))`"),
+                           "README matches \(game.name) · \(game.editionLabel)")
+            }
+            print("\(game.name)\t\(game.editionLabel)")
+        }
+        print("Verified \(games.count) 32-bit editions in README and Supported Games.")
     }
 
     static func checkSteamLibrary() throws {

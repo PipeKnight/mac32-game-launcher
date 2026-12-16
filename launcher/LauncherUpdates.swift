@@ -27,7 +27,7 @@ enum LauncherUpdates {
             switch self {
             case .available(let release): "Mac32 Game Launcher \(release.tag_name.dropFirst()) is available."
             case .current: "No published stable release is newer than this launcher."
-            case .noRelease: "The private repository has no published stable release yet."
+            case .noRelease: "There are no published stable releases yet."
             }
         }
     }
@@ -37,7 +37,7 @@ enum LauncherUpdates {
             FileManager.default.isExecutableFile(atPath: $0)
         }
         guard let cli else {
-            throw LauncherError("Install GitHub CLI and sign in to a GitHub account with access to the private launcher repository.")
+            throw LauncherError("Install GitHub CLI and sign in to check for releases.")
         }
 
         let request = Process()
@@ -65,7 +65,7 @@ enum LauncherUpdates {
             throw LauncherError("GitHub did not finish responding. Try again.")
         }
         guard request.terminationStatus == 0 else {
-            throw LauncherError("Couldn’t read private releases. Check your connection and GitHub CLI sign-in.")
+            throw LauncherError("Couldn’t read releases. Check your connection and GitHub CLI sign-in.")
         }
         return try result(from: data, currentVersion: currentVersion)
     }
