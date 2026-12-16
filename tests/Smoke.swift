@@ -257,6 +257,12 @@ enum Smoke {
         for (row, game) in zip(rows, games) {
             try expect(!game.experimental && GameProfileCatalog.launchable.contains(game),
                        "\(game.name) has a verified launch profile")
+            if let benefit = GameProfileCatalog.improvement(for: game) {
+                try expect(row.hasSuffix("| Optional · \(benefit) |"),
+                           "README describes the verified improvement for \(game.name)")
+            } else {
+                try expect(!row.contains("| Optional · "), "\(game.name) needs a compatibility fix")
+            }
             let title = game.name.replacingOccurrences(of: "|", with: "\\|")
             if let id = game.steamID, let build = game.steamBuild {
                 try expect(row.hasPrefix("| \(title)<br>Steam `\(id)` / `\(build)`"),
