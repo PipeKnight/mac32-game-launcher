@@ -456,6 +456,19 @@ enum Smoke {
                    "Amnesia leaves room for the title bar")
         let again = try prepare([])
         try expect(again.updated == full.updated, "Amnesia can return to fullscreen")
+        let options = GameProfileCatalog.settings(for: profile, screenSize: nil)
+        guard let skip = options.first(where: { $0.id == "skip-videos" }), !skip.selectedByDefault else {
+            throw LauncherError("Amnesia’s intro skip should be optional.")
+        }
+        let skipped = try prepare([skip])
+        let intro = String(decoding: skipped.updated, as: UTF8.self)
+        try expect(intro.contains(#"ShowPreMenu="false""#) && intro.contains(#"ShowMenu="true""#),
+                   "Amnesia skips the intro but keeps the menu")
+        let restored = try prepare([.windowed])
+        let restoredText = String(decoding: restored.updated, as: UTF8.self)
+        try expect(restoredText.contains(#"ShowPreMenu="true""#) &&
+                   !restoredText.contains(#"ShowPreMenu="false""#) && restored.original == skipped.updated,
+                   "Amnesia restores the intro together with the window change")
     }
 
     static func checkSettings() throws {

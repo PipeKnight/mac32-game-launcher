@@ -21,8 +21,8 @@ The [Preview 25 download](https://github.com/PipeKnight/mac32-game-launcher/rele
 | Game | Status |
 | --- | --- |
 | A Story About My Uncle<br>Steam `278360` / `1822049` · Mac `1.1` | Launches; saves and resumes at checkpoints. |
-| Amnesia: A Machine for Pigs<br>Steam `239200` / `1648011` · Mac `1.0.3` | Autosave and resume work. Borderless in 27. Wait for the gamma screen on first launch. |
-| Amnesia: The Dark Descent<br>Steam `57300` / `12590639` · Mac `1.3.1` | Autosave and resume work. Borderless in 26+. |
+| Amnesia: A Machine for Pigs<br>Steam `239200` / `1648011` · Mac `1.0.3` | Autosave and resume work. Optional intro skip in 29. |
+| Amnesia: The Dark Descent<br>Steam `57300` / `12590639` · Mac `1.3.1` | Autosave and resume work. Optional intro skip in 29. |
 | Assassin’s Creed II<br>Steam `33230` / `1843459` · Mac `1.0.0 (25)` | Launches with Steam; Story Mode saves and loads. |
 | Baba Is You<br>Steam `736260` / `24529734` · Mac `1.0.0.0` (`483`) | Launches; saves and loads progress locally. |
 | Besiege<br>Steam `346010` / `25434581` · `v1.91-25490` | Launches; machine blueprints save and load. |
@@ -68,7 +68,7 @@ desktop size for a fresh profile or a nearby available size if the saved
 resolution is unavailable. Use the original graphics controls to change
 resolution and aspect ratio. Borderlands keeps its original startup settings.
 
-
+- **Both Amnesia games (Preview 29):** **Skip startup videos** goes straight to Profiles, bypassing the welcome and brightness screens. Adjust gamma in Options. With the box unchecked in **A Machine for Pigs**, wait for the brightness screen before pressing Return on first launch. Rapid presses during the intro caused a crash in one test.
 - **DiRT 3 Complete Edition:** **Skip startup videos** starts checked. The game defaults to fullscreen; **Run in a window** and **Enable Adaptive Triggers** are optional. **Apply recommended settings** uses a `1512 × 982` window, mostly Low detail, **Distant Vehicles = Medium** for cockpit steering-wheel animation, and MSAA off. It requires the tested desktop size and existing Feral preferences. The backup `dirt3-preferences.before.xml` is beside the session log; close the game before restoring it to `~/Library/Application Support/Feral Interactive/DiRT 3 Complete Edition/Preferences Data`.
 - **GRID (extracted data):** the launcher turns off GRID’s legacy startup update check. If it changes an existing file, the original is backed up as `grid-preferences.before.xml` beside the session log. Use the original Feral options window for graphics settings. If the game window stays behind the launcher, activate GRID from the Dock.
 - **GRID 2:** **Apply recommended settings** sets fullscreen `1512 × 982`, Low quality and 2× MSAA on the tested Retina desktop. It requires GRID 2 to have created its preferences. The launcher backs up `Preferences Data` as `grid2-preferences.before.xml` beside the session log. To undo the preset, close the game and restore that backup to `~/Library/Application Support/Feral Interactive/Grid 2/Preferences Data`.
@@ -95,7 +95,7 @@ The full build also needs `MAC32_CIV4_RUNTIME` (the `Mac32.app` produced by [the
 
 The build incorporates selected fixes from [Jayson Virissimo’s mac32 fork](https://github.com/jaysonvirissimo/mac32/tree/eb66515f390886b80299943afaa1ce278d295c29) for Carbon windows and input, Objective-C, C++, CoreFoundation, OpenGL, audio, video, formatting, compression and semaphores. His [DXHR Mac Launcher](https://github.com/jaysonvirissimo/dxhr-mac-launcher) informed edition detection, Feral’s **Show frame rate** option, session reports and archive checks.
 
-The signed helper runs 24 i386 tests during a normal build, including font metrics, bundled and standalone program locations, guest exception handlers, caret timing, stack initialization, notifications, math, time and text conversions, CoreGraphics paths and HID bindings. Set `MAC32_TEST_CARBON_UI=1` when building in a dedicated desktop session to run 23 more checks, including keyboard and mouse delivery, alert windows, cursor handoff and borderless fullscreen. These tests briefly bring their own windows to the foreground.
+The signed helper runs 28 i386 tests during a normal build. They include local Apple Events, Carbon file operations in a disposable directory, extended-precision numbers, locale data, font metrics and HID bindings. Set `MAC32_TEST_CARBON_UI=1` when building in a dedicated desktop session to run 23 more checks, including keyboard and mouse delivery, alert windows, cursor handoff and borderless fullscreen. These tests briefly bring their own windows to the foreground.
 
 Run `bash tests/check-archive.sh "/path/to/Mac32 Game Launcher.app"` to check a local ZIP round trip, including the extracted app’s signature, runtime digests, notices and build paths.
 
