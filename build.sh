@@ -133,35 +133,34 @@ cp "$project/launcher/Info.plist" "$app/Contents/Info.plist"
 cp "$runtime/Mac32.app/Contents/Info.plist" "$helper/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Delete :CFBundleDocumentTypes' "$helper/Contents/Info.plist"
 cp "$runtime/Mac32.app/Contents/MacOS/mac32" "$helper/Contents/MacOS/"
+# Keep function names for stack traces, but omit the debug map's local build paths.
+strip -S "$helper/Contents/MacOS/mac32"
 cp "$lego_loader" "$app/Contents/Helpers/game_loader"
+strip -S "$app/Contents/Helpers/game_loader"
+codesign --force --sign - "$app/Contents/Helpers/game_loader"
 xcrun clang -target x86_64-apple-macos15.0 -O -dynamiclib \
     "$scratch/profiles/Besiege/ProfilePaths.c" -o "$app/Contents/Helpers/BesiegeProfilePaths.dylib"
-codesign --force --sign - "$app/Contents/Helpers/BesiegeProfilePaths.dylib"
 xcrun clang -target x86_64-apple-macos15.0 -O -dynamiclib \
     "$scratch/profiles/PixelHeroes/ProfilePaths.c" -o "$app/Contents/Helpers/PixelHeroesProfilePaths.dylib"
-codesign --force --sign - "$app/Contents/Helpers/PixelHeroesProfilePaths.dylib"
 xcrun clang -target x86_64-apple-macos15.0 -O -dynamiclib -Wl,-undefined,dynamic_lookup \
     "$scratch/profiles/TitanSouls/ProfilePaths.c" -o "$app/Contents/Helpers/TitanSoulsProfilePaths.dylib"
-codesign --force --sign - "$app/Contents/Helpers/TitanSoulsProfilePaths.dylib"
 xcrun clang -target x86_64-apple-macos15.0 -O -dynamiclib -Wl,-undefined,dynamic_lookup -framework OpenGL \
     "$scratch/profiles/ASAMU/ProfilePaths.c" "$scratch/profiles/ASAMU/SDLCompatibility.c" \
     -o "$app/Contents/Helpers/ASAMUCompatibility.dylib"
-codesign --force --sign - "$app/Contents/Helpers/ASAMUCompatibility.dylib"
 xcrun clang -target x86_64-apple-macos15.0 -O -dynamiclib \
     "$scratch/profiles/Pikuniku/LocalSave.c" -o "$app/Contents/Helpers/PikunikuLocalSave.dylib"
-codesign --force --sign - "$app/Contents/Helpers/PikunikuLocalSave.dylib"
 xcrun clang -target x86_64-apple-macos15.0 -O -dynamiclib \
     "$scratch/profiles/GreatPerhaps/MenuExit.c" -o "$app/Contents/Helpers/GreatPerhapsMenuExit.dylib"
-codesign --force --sign - "$app/Contents/Helpers/GreatPerhapsMenuExit.dylib"
 xcrun clang -target x86_64-apple-macos15.0 -O -dynamiclib \
     "$scratch/profiles/Blasphemous/DLCPath.c" -o "$app/Contents/Helpers/BlasphemousDLCPath.dylib"
-codesign --force --sign - "$app/Contents/Helpers/BlasphemousDLCPath.dylib"
 xcrun clang -target x86_64-apple-macos15.0 -O -fobjc-arc -dynamiclib -framework Foundation \
     "$scratch/profiles/Botanicula/ReplacementDirectory.m" -o "$app/Contents/Helpers/BotaniculaReplacementDirectory.dylib"
-codesign --force --sign - "$app/Contents/Helpers/BotaniculaReplacementDirectory.dylib"
 xcrun clang -target x86_64-apple-macos15.0 -O -dynamiclib \
     "$scratch/profiles/ChildrenOfMorta/LocalStorage.c" -o "$app/Contents/Helpers/ChildrenOfMortaLocalStorage.dylib"
-codesign --force --sign - "$app/Contents/Helpers/ChildrenOfMortaLocalStorage.dylib"
+for adapter in "$app/Contents/Helpers/"*.dylib; do
+    install_name_tool -id "@rpath/${adapter##*/}" "$adapter"
+    codesign --force --sign - "$adapter"
+done
 for name in libmac32rt libmac32cxx libmac32cxx2 libmac32ios; do
     cp "$runtime/Mac32.app/Contents/MacOS/guest/$name.dylib" "$helper/Contents/MacOS/guest/"
 done
@@ -174,6 +173,7 @@ cp -R "$scratch/profiles/Legosaga" "$resources/"
 cp -R "$scratch/profiles/HalfLife" "$resources/"
 cp "$project/licenses/MacLauncher.txt" "$resources/LICENSE-MacLauncher.txt"
 cp "$runtime/COPYING" "$runtime/NOTICE" "$runtime/third_party/LICENSE-Steamworks.NET.txt" "$resources/"
+cp "$runtime/third_party/README.md" "$resources/mac32-third-party.md"
 cp "$LLVM/LICENSE.TXT" "$resources/LICENSE-LLVM.txt"
 xcrun swiftc -swift-version 6 -target arm64-apple-macos15.0 -O \
     -o "$app/Contents/MacOS/Mac32GameLauncher" "$project/launcher/"*.swift "${profiles[@]}" "${swift_grid_sites[@]}"

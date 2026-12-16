@@ -30,6 +30,7 @@ final class LauncherModel {
     var unsupported: String?
     var status: String?
     var lastLog: URL?
+    var sessionReport: String?
     var preparedCopy: URL?
     var selectedSettings: Set<String> = []
     var busy = false
@@ -83,6 +84,7 @@ final class LauncherModel {
         unsupported = nil
         preparedCopy = nil
         selectedSettings = []
+        sessionReport = nil
         status = "Identifying game…"
         Task {
             let result = await Task.detached(priority: .userInitiated) {
@@ -173,6 +175,21 @@ final class LauncherModel {
             return
         }
         let logs = self.logs
+        sessionReport = nil
+        // Inspired by Jayson Virissimo's DXHR report. Share only known launch
+        // facts: arbitrary game output may include paths, account IDs or keys.
+        let options = enabledSettings.map(\.label).joined(separator: ", ")
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        let summary = """
+        Mac32 Game Launcher \(version) (\(build))
+        macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)
+        Game: \(profile.name) · \(profile.editionLabel)
+        Runtime: \(profile.runtime.launchLabel)
+        Display: \(GameSetting.isWindowed(enabledSettings) ? "Windowed" : "Fullscreen")
+        Checked options: \(options.isEmpty ? "None" : options)
+        """
         busy = true
         status = "Preparing \(profile.name)…"
         Task {
@@ -185,6 +202,7 @@ final class LauncherModel {
                 process = try game.start(settings: enabledSettings) { [weak self] result in
                     Task { @MainActor in
                         self?.status = result
+                        self?.sessionReport = summary + "\nResult: " + result
                         self?.process = nil
                         self?.busy = false
                     }
@@ -192,6 +210,7 @@ final class LauncherModel {
                 status = "\(profile.name) is running."
             } catch {
                 busy = false
+                sessionReport = summary + "\nResult: Couldn’t start the game."
                 status = "Couldn’t start the game: \(error.localizedDescription)"
             }
         }
@@ -232,6 +251,7 @@ private struct LauncherView: View {
     @State private var dropHighlighted = false
     @State private var showingSupportedGames = false
     @State private var showingSteamGames = false
+    @State private var showingReport = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -276,6 +296,16 @@ private struct LauncherView: View {
         }
         .sheet(isPresented: $showingSteamGames) {
             SteamGamesView(select: model.inspect)
+        }
+        .sheet(isPresented: $showingReport) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Session Report").font(.title2.bold())
+                Text("Select and copy these details for a bug report. The game log stays on your Mac.")
+                Text(model.sessionReport ?? "").font(.body.monospaced()).textSelection(.enabled)
+                Button("Done") { showingReport = false }.keyboardShortcut(.defaultAction)
+            }
+            .padding(24)
+            .frame(width: 520, alignment: .leading)
         }
         .alert("Launcher Updates", isPresented: $model.showingUpdateResult) {
             if case .available(let release) = model.updateResult {
@@ -347,6 +377,9 @@ private struct LauncherView: View {
                     Text("Keep Steam open and signed in.").foregroundStyle(.secondary)
                 }
                 Spacer()
+                if model.sessionReport != nil {
+                    Button("Session Report…") { showingReport = true }
+                }
                 Button("Play", action: model.play)
                     .buttonStyle(.borderedProminent)
                     .disabled(model.busy)

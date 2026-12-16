@@ -193,6 +193,7 @@ enum Smoke {
         default:
             try checkSettings()
             try checkRecommendedGridSettings()
+            try checkFrameRate()
             for profile in GameProfileCatalog.launchable {
                 let windowOptions = GameProfileCatalog.settings(for: profile, screenSize: nil)
                     .filter { $0.id == GameSetting.windowed.id }
@@ -208,7 +209,7 @@ enum Smoke {
             for path in args {
                 let identity = try GameIdentity.read(URL(fileURLWithPath: path))
                 let profile = try identity.match()
-                if profile == AmnesiaProfile.darkDescent {
+                if AmnesiaProfile.editions.contains(profile) {
                     try checkAmnesiaDisplay(identity.app, profile: profile)
                 }
                 if identity.app.lastPathComponent == "liblist.gam", let steamID = profile.steamID {
@@ -397,6 +398,32 @@ enum Smoke {
         try SettingsChange.restore([change])
         let restored = try Data(contentsOf: file)
         try expect(restored == original, "failed launch rolls back existing preferences")
+    }
+
+    static func checkFrameRate() throws {
+        let files = FileManager.default
+        let home = files.temporaryDirectory.appending(path: UUID().uuidString)
+        try files.createDirectory(at: home, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: home) }
+        let profile = DeusExHRProfile.steam
+        let options = GameProfileCatalog.settings(for: profile, screenSize: nil)
+        guard let overlay = options.first(where: { $0.id == DeusExHRProfile.frameRate.id }) else {
+            throw LauncherError("Missing frame rate option.")
+        }
+        try expect(!overlay.selectedByDefault, "the Feral overlay is opt-in")
+        var env = [String: String]()
+        for enabled in [true, false] {
+            guard let change = try GameProfileCatalog.prepareIsolatedLaunch(
+                for: profile, app: home, home: home, settings: enabled ? [overlay] : [],
+                environment: &env, backupDirectory: home
+            ) else { throw LauncherError("Expected the overlay setting to change.") }
+            let (_, xml) = try FeralPreferences.read(change.file, game: profile.name)
+            let key = FeralPreferences.registryKey(["HKEY_CURRENT_USER", "Software", "IndirectX", "Direct3D", "Config"],
+                                                   in: xml.rootElement()!)
+            let entries = try key?.nodes(forXPath: "value[@name='ShowPerformanceStats' and @type='integer']")
+            try expect(entries?.count == 1 && entries?.first?.stringValue == (enabled ? "1" : "0"),
+                       "the same isolated registry can enable and disable Feral's overlay")
+        }
     }
 
     static func checkAmnesiaDisplay(_ app: URL, profile: GameProfile) throws {

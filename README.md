@@ -16,13 +16,13 @@ Requires macOS 15 or later and Rosetta. Open the DMG and drag the app to Applica
 
 ## Supported Games
 
-The [Preview 25 download](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.1.0) includes 37 editions. The Preview 26 development build adds **Deus Ex: Human Revolution – Director’s Cut**. Tested on Apple M4 with macOS 15.7.7. Steam numbers are **App ID / build ID**.
+The [Preview 25 download](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.1.0) includes 37 editions. The Preview 27 development build includes 38. Tested on Apple M4 with macOS 15.7.7. Steam numbers are **App ID / build ID**.
 
 | Game | Status |
 | --- | --- |
 | A Story About My Uncle<br>Steam `278360` / `1822049` · Mac `1.1` | Launches; saves and resumes at checkpoints. |
-| Amnesia: A Machine for Pigs<br>Steam `239200` / `1648011` · Mac `1.0.3` | Launches; autosave and resume work. |
-| Amnesia: The Dark Descent<br>Steam `57300` / `12590639` · Mac `1.3.1` | Windowed; borderless fullscreen in Preview 26. Autosave and resume work. |
+| Amnesia: A Machine for Pigs<br>Steam `239200` / `1648011` · Mac `1.0.3` | Autosave and resume work. Borderless in 27. Wait for the gamma screen on first launch. |
+| Amnesia: The Dark Descent<br>Steam `57300` / `12590639` · Mac `1.3.1` | Autosave and resume work. Borderless in 26+. |
 | Assassin’s Creed II<br>Steam `33230` / `1843459` · Mac `1.0.0 (25)` | Launches with Steam; Story Mode saves and loads. |
 | Baba Is You<br>Steam `736260` / `24529734` · Mac `1.0.0.0` (`483`) | Launches; saves and loads progress locally. |
 | Besiege<br>Steam `346010` / `25434581` · `v1.91-25490` | Launches; machine blueprints save and load. |
@@ -36,7 +36,7 @@ The [Preview 25 download](https://github.com/PipeKnight/mac32-game-launcher/rele
 | Colin McRae Rally<br>Steam `287340` / `294142` · Unity `4.3.4f1` | Saving and loading work; Play retest pending. |
 | Counter-Strike 1.6<br>Steam `10` / `12934623` | Offline play works with the arm64 engine. |
 | Counter-Strike: Condition Zero<br>Steam `80` / `12934630` | Launches; campaign progress saves and loads. |
-| Deus Ex: Human Revolution – Director’s Cut<br>Steam `238010` / `235963` · Mac `1.0 (1.0)` | Preview 26 only; saves and loads. Pause menu appears blue. |
+| Deus Ex: Human Revolution – Director’s Cut<br>Steam `238010` / `235963` · Mac `1.0 (1.0)` | Preview 26+: saves and loads. Optional FPS counter in 27. Blue pause menu. |
 | DiRT 3 Complete Edition<br>Steam `321040` / `3617310` · Mac `1.0.3 (92701.18470.3)` | Launches with Steam; profiles save and load. |
 | DiRT Showdown<br>Steam `201700` / `766171` · Mac `1.1.1` | Launches; player profiles save and load. |
 | Finding Paradise<br>Steam `337340` / `5744676` · Mac `1.0` | Launches; saving and loading work. |
@@ -75,7 +75,7 @@ resolution and aspect ratio. Borderlands keeps its original startup settings.
 - GRID 2’s separate Cloth and Water switch disables tessellation in an existing graphics XML without changing its resolution or AA. It backs up the XML as `hardware_settings_config.before.xml`; restore it to `HardwareSettings/hardware_settings_config.xml` inside the GRID 2 settings directory. Both switches start off. You can also set Cloth and Water to **Low** in-game.
 - **Borderlands and the Unity games:** use the original graphics controls. The game card lists tested settings for each edition.
 
-Use **Show Logs** in the launcher. Each session is under `~/Library/Logs/Mac32 Game Launcher/`, with a game-specific helper identity and a `session.log`.
+After Play, **Session Report…** (Preview 27) shows the edition, launcher and OS versions, runtime, selected options and exit result. Copy these details into a bug report. **Show Logs** opens the local logs under `~/Library/Logs/Mac32 Game Launcher/`. The raw `session.log` can include personal information and is excluded from the report.
 
 **Check for Updates** uses your existing GitHub CLI sign-in to check for published stable versions. It can open the release page for a newer version.
 
@@ -93,9 +93,11 @@ The script pins mac32, LLVM and the shared patches from DiRT 3 v0.5.2, then appl
 
 The full build also needs `MAC32_CIV4_RUNTIME` (the `Mac32.app` produced by [the compatibility runtime build](https://github.com/PipeKnight/mac-game-compatibility#build-the-runtime)) and `MAC32_CIV4_PYTHON_IMAGE` (the [Python.org 2.6.6 i386/PPC installer image](https://www.python.org/downloads/release/python-266/)). It checks the image digest and extracts the guest framework files without running the installer.
 
-The build incorporates selected fixes from [Jayson Virissimo’s mac32 fork](https://github.com/jaysonvirissimo/mac32/tree/8d8f1362b96db602dc31dc73b475b512891edf8f) for Carbon windows and input, C++, CoreFoundation, OpenGL, audio, video, formatting, compression and semaphores. The [DXHR Mac Launcher](https://github.com/jaysonvirissimo/dxhr-mac-launcher) is the reference for detecting the Steam Director’s Cut edition.
+The build incorporates selected fixes from [Jayson Virissimo’s mac32 fork](https://github.com/jaysonvirissimo/mac32/tree/eb66515f390886b80299943afaa1ce278d295c29) for Carbon windows and input, Objective-C, C++, CoreFoundation, OpenGL, audio, video, formatting, compression and semaphores. His [DXHR Mac Launcher](https://github.com/jaysonvirissimo/dxhr-mac-launcher) informed edition detection, Feral’s **Show frame rate** option, session reports and archive checks.
 
-The signed helper runs 19 i386 tests during a normal build, including guest stack initialization, notification delivery, time and text conversions, wide-character streams, CoreGraphics paths, and HID bindings. Set `MAC32_TEST_CARBON_UI=1` when building in a dedicated desktop session to run 23 more checks, including keyboard and mouse delivery, alert windows, cursor handoff and borderless fullscreen. These tests briefly bring their own windows to the foreground.
+The signed helper runs 23 i386 tests during a normal build, including font metrics, bundled and standalone program locations, guest stack initialization, notifications, math, time and text conversions, CoreGraphics paths and HID bindings. Set `MAC32_TEST_CARBON_UI=1` when building in a dedicated desktop session to run 23 more checks, including keyboard and mouse delivery, alert windows, cursor handoff and borderless fullscreen. These tests briefly bring their own windows to the foreground.
+
+Run `bash tests/check-archive.sh "/path/to/Mac32 Game Launcher.app"` to check a local ZIP round trip, including the extracted app’s signature, runtime digests, notices and build paths.
 
 The [Preview 25 runtime source archive](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.1.0/Mac32-Preview-25-Runtime-Source.tar.gz) contains both modified mac32 programs under GPL-3.0-or-later, with the patches already applied, the LLVM library sources, third-party notices and a standalone build script. Extract to a path without spaces and run `bash build.sh` in the extracted directory. Building these components does not require the private game profiles. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
 
