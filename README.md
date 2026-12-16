@@ -36,7 +36,7 @@ The [Preview 25 download](https://github.com/PipeKnight/mac32-game-launcher/rele
 | Colin McRae Rally<br>Steam `287340` / `294142` · Unity `4.3.4f1` | Saving and loading work; Play retest pending. |
 | Counter-Strike 1.6<br>Steam `10` / `12934623` | Offline play works with the arm64 engine. |
 | Counter-Strike: Condition Zero<br>Steam `80` / `12934630` | Launches; campaign progress saves and loads. |
-| Deus Ex: Human Revolution – Director’s Cut<br>Steam `238010` / `235963` · Mac `1.0 (1.0)` | Preview 26+: saves and loads. Optional FPS counter in 27. Blue pause menu. |
+| Deus Ex: Human Revolution – Director’s Cut<br>Steam `238010` / `235963` · Mac `1.0 (1.0)` | Local saves and loading work. Preview 30 restores colour after the intro on M4. |
 | DiRT 3 Complete Edition<br>Steam `321040` / `3617310` · Mac `1.0.3 (92701.18470.3)` | Launches with Steam; profiles save and load. |
 | DiRT Showdown<br>Steam `201700` / `766171` · Mac `1.1.1` | Launches; player profiles save and load. |
 | Finding Paradise<br>Steam `337340` / `5744676` · Mac `1.0` | Launches; saving and loading work. |

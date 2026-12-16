@@ -77,7 +77,7 @@ for patch in mac32-profile-display mac32-icu-callback-context mac32-partial-munm
     git -C "$runtime" apply "$scratch/profiles/RuntimePatches/$patch.patch"
 done
 for patch in posix-named-semaphore carbon-window-property-size carbon-double-click-time \
-    carbon-keyboard-layout carbon-flush-event-queue cf-notification-center \
+    carbon-keyboard-layout carbon-flush-event-queue carbon-indexed-resource cf-notification-center \
     apple-event-handler-query apple-event-param-pointer; do
     git -C "$profile_source" show "$profile_revision:patches/mac32-$patch.patch" | git -C "$runtime" apply -
 done
