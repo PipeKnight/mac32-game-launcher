@@ -16,7 +16,7 @@ Requires macOS 15 or later and Rosetta. Open the DMG and drag the app to Applica
 
 ## Supported Games
 
-The [Preview 25 download](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.1.0) includes 37 editions. The Preview 27 development build includes 38. Tested on Apple M4 with macOS 15.7.7. Steam numbers are **App ID / build ID**.
+The [Preview 25 download](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.1.0) includes 37 editions. The development branch includes 38. Tested on Apple M4 with macOS 15.7.7. Steam numbers are **App ID / build ID**.
 
 | Game | Status |
 | --- | --- |
@@ -95,7 +95,7 @@ The full build also needs `MAC32_CIV4_RUNTIME` (the `Mac32.app` produced by [the
 
 The build incorporates selected fixes from [Jayson Virissimo’s mac32 fork](https://github.com/jaysonvirissimo/mac32/tree/eb66515f390886b80299943afaa1ce278d295c29) for Carbon windows and input, Objective-C, C++, CoreFoundation, OpenGL, audio, video, formatting, compression and semaphores. His [DXHR Mac Launcher](https://github.com/jaysonvirissimo/dxhr-mac-launcher) informed edition detection, Feral’s **Show frame rate** option, session reports and archive checks.
 
-The signed helper runs 23 i386 tests during a normal build, including font metrics, bundled and standalone program locations, guest stack initialization, notifications, math, time and text conversions, CoreGraphics paths and HID bindings. Set `MAC32_TEST_CARBON_UI=1` when building in a dedicated desktop session to run 23 more checks, including keyboard and mouse delivery, alert windows, cursor handoff and borderless fullscreen. These tests briefly bring their own windows to the foreground.
+The signed helper runs 24 i386 tests during a normal build, including font metrics, bundled and standalone program locations, guest exception handlers, caret timing, stack initialization, notifications, math, time and text conversions, CoreGraphics paths and HID bindings. Set `MAC32_TEST_CARBON_UI=1` when building in a dedicated desktop session to run 23 more checks, including keyboard and mouse delivery, alert windows, cursor handoff and borderless fullscreen. These tests briefly bring their own windows to the foreground.
 
 Run `bash tests/check-archive.sh "/path/to/Mac32 Game Launcher.app"` to check a local ZIP round trip, including the extracted app’s signature, runtime digests, notices and build paths.
 
