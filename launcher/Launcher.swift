@@ -480,12 +480,16 @@ private struct SupportedGamesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Supported Games").font(.title2.bold())
-            Text("Choose the original Mac installation for one of these 32-bit editions.")
+            Text("These Mac editions need help to launch or play on Apple silicon.")
                 .foregroundStyle(.secondary)
             List(GameProfileCatalog.supported, id: \.helperID) { profile in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(profile.name).font(.headline)
                     Text(profile.editionLabel).font(.subheadline).foregroundStyle(.secondary)
+                    if profile.runtime == .nativeDataEngine {
+                        Text("Offline only · Requires a separate native engine")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
             .listStyle(.bordered)

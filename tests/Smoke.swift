@@ -255,8 +255,8 @@ enum Smoke {
         try expect(!games.isEmpty && rows.count == games.count, "README and Supported Games have the same size")
         try expect(Set(games.map(\.helperID)).count == games.count, "each edition has a distinct list ID")
         for (row, game) in zip(rows, games) {
-            try expect(!game.experimental && game.runtime.requiredArchitecture == "i386"
-                       && game.runtime != .nativeDataEngine, "\(game.name) runs a 32-bit game executable")
+            try expect(!game.experimental && GameProfileCatalog.launchable.contains(game),
+                       "\(game.name) has a verified launch profile")
             let title = game.name.replacingOccurrences(of: "|", with: "\\|")
             if let id = game.steamID, let build = game.steamBuild {
                 try expect(row.hasPrefix("| \(title)<br>Steam `\(id)` / `\(build)`"),
@@ -269,7 +269,7 @@ enum Smoke {
             }
             print("\(game.name)\t\(game.editionLabel)")
         }
-        print("Verified \(games.count) 32-bit editions in README and Supported Games.")
+        print("Verified \(games.count) compatibility editions in README and Supported Games.")
     }
 
     static func checkSteamLibrary() throws {
