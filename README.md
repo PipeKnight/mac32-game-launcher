@@ -2,7 +2,7 @@
 
 A native Apple silicon launcher for legacy Mac games. It runs original 32-bit game code, supports selected replacement engines and offers display and save fixes for games that already run under Rosetta.
 
-**[Download Preview 33 for Apple silicon](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.2.2)** · [DMG](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.2/Mac32-Game-Launcher-Preview-33.dmg) · [ZIP](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.2/Mac32-Game-Launcher-Preview-33.zip) · [SHA-256](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.2/SHA256SUMS)
+**[Download Preview 34 for Apple silicon](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.2.3)** · [DMG](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.3/Mac32-Game-Launcher-Preview-34.dmg) · [ZIP](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.3/Mac32-Game-Launcher-Preview-34.zip) · [SHA-256](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.3/SHA256SUMS)
 
 Requires macOS 15 or later and Rosetta. Open the DMG and drag the app to Applications, or extract the ZIP. Both contain the same ad-hoc signed, unnotarized app. Games are not included.
 
@@ -16,7 +16,7 @@ Requires macOS 15 or later and Rosetta. Open the DMG and drag the app to Applica
 
 ## Supported Games
 
-Preview 33 (v0.2.2) lists **32 Mac editions** tested on Apple M4, macOS 15.7.7. Of these, 26 need compatibility fixes. The six marked **Optional** are listed for specific display or storage improvements even when the game runs directly. Steam numbers are **App ID / build ID**.
+Preview 34 (v0.2.3) lists **32 Mac editions** tested on Apple M4, macOS 15.7.7. Of these, 26 need compatibility fixes. The six marked **Optional** are listed for specific display or storage improvements even when the game runs directly. Steam numbers are **App ID / build ID**.
 
 | Game | Status |
 | --- | --- |
@@ -90,13 +90,13 @@ The script pins mac32, LLVM and the shared patches from DiRT 3 v0.5.2, then appl
 
 The full build also needs `MAC32_CIV4_RUNTIME` (the `Mac32.app` produced by [the compatibility runtime build](https://github.com/PipeKnight/mac-game-compatibility#build-the-runtime)) and `MAC32_CIV4_PYTHON_IMAGE` (the [Python.org 2.6.6 i386/PPC installer image](https://www.python.org/downloads/release/python-266/)). It checks the image digest and extracts the guest framework files without running the installer.
 
-The build incorporates selected fixes from [Jayson Virissimo’s mac32 fork](https://github.com/jaysonvirissimo/mac32/tree/eb66515f390886b80299943afaa1ce278d295c29) for Carbon windows and input, Objective-C, C++, CoreFoundation, OpenGL, audio, video, formatting, compression and semaphores. His [DXHR Mac Launcher](https://github.com/jaysonvirissimo/dxhr-mac-launcher) informed edition detection, Feral’s **Show frame rate** option, session reports and archive checks.
+The build incorporates selected changes from [Jayson Virissimo’s mac32 fork](https://github.com/jaysonvirissimo/mac32/tree/0d75a23a11412c3610b1c701a4e75c9cd0f0f7f1) for Carbon windows and input, Objective-C, C++, CoreFoundation, OpenGL, audio, video, formatting, compression and semaphores. Both runtimes now call simple host functions through a shorter dispatcher and handle common memory and pthread operations in 32-bit code. His [DXHR Mac Launcher](https://github.com/jaysonvirissimo/dxhr-mac-launcher) informed edition detection, Feral’s **Show frame rate** option, session reports and archive checks.
 
-The signed helper runs 34 i386 tests during a normal build. They include OpenGL colour masks, OpenCL, local Apple Events, Carbon file operations, extended-precision numbers, locale data, font metrics and HID bindings. Set `MAC32_TEST_CARBON_UI=1` when building in a dedicated desktop session to run 24 more checks, including keyboard and mouse delivery, alert windows, cursor handoff and borderless fullscreen. These tests briefly bring their own windows to the foreground.
+The signed helper runs 39 i386 tests during a normal build. They include direct calls, memory operations, thread identity, inline thread storage, key reuse, OpenGL colour masks, OpenCL, local Apple Events, Carbon file operations, extended-precision numbers, locale data, font metrics and HID bindings. Set `MAC32_TEST_CARBON_UI=1` when building in a dedicated desktop session to run 24 more checks, including keyboard and mouse delivery, alert windows, cursor handoff and borderless fullscreen. These tests briefly bring their own windows to the foreground.
 
 Run `bash tests/check-archive.sh "/path/to/Mac32 Game Launcher.app"` to check a local ZIP round trip, including the extracted app’s signature, runtime digests, notices and build paths.
 
-The [Preview 33 runtime source archive](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.2/Mac32-Preview-33-Runtime-Source.tar.gz) contains both modified mac32 programs under GPL-3.0-or-later, with the patches already applied, the LLVM library sources, third-party notices and a standalone build script. Extract to a path without spaces and run `bash build.sh` in the extracted directory. Building these components does not require the private game profiles. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
+The [Preview 34 runtime source archive](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.3/Mac32-Preview-34-Runtime-Source.tar.gz) contains both modified mac32 programs under GPL-3.0-or-later, with the patches already applied, the LLVM library sources, third-party notices and a standalone build script. Extract to a path without spaces and run `bash build.sh` in the extracted directory. Building these components does not require the private game profiles. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
 
 The Intel helper allows dynamic loading of Valve's signed Steam client library from the user's installation. mac32 checks its Valve code-signing requirement before loading it. The native launcher keeps standard library validation.
 
