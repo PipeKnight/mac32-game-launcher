@@ -211,6 +211,34 @@ PY
 }
 stage_helper "$runtime" "$helper" "$resources/mac32-runtime.json"
 stage_helper "$nested" "$resources/NestedCGL/Mac32.app" "$resources/NestedCGL/mac32-runtime.json"
+# Release builds keep the two existing signed hosts byte-identical to Preview 34.
+# The guest libraries, plist and resource seals must already match the clean build.
+if [[ -n "${MAC32_PREVIEW34_APP:-}" ]]; then
+    codesign --verify --deep --strict "$MAC32_PREVIEW34_APP"
+    retain_host() {
+        local folder="$1" record="$2" digest="$3"
+        local previous="$MAC32_PREVIEW34_APP/Contents/$folder/Mac32.app"
+        local target="$app/Contents/$folder/Mac32.app"
+        local manifest="$MAC32_PREVIEW34_APP/Contents/$record/mac32-runtime.json"
+        [[ "$(shasum -a 256 < "$manifest")" == "$digest  -" ]] || {
+            printf 'Unexpected Preview 34 manifest: %s\n' "$record" >&2
+            exit 1
+        }
+        cp "$previous/Contents/MacOS/mac32" "$target/Contents/MacOS/mac32"
+        /usr/bin/python3 - "$manifest" "$target" <<'PY'
+import hashlib, json, pathlib, sys
+for entry in json.loads(pathlib.Path(sys.argv[1]).read_bytes())["files"]:
+    data = (pathlib.Path(sys.argv[2]) / entry["relativePath"]).read_bytes()
+    if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+        sys.exit("Preview 34 mismatch: " + entry["relativePath"])
+PY
+        diff -qr "$previous" "$target"
+        codesign --verify --deep --strict "$target"
+        cp "$manifest" "$app/Contents/$record/mac32-runtime.json"
+    }
+    retain_host Helpers Resources 3a5d75a7ea9f5c453f0ca21051e6061fc300b6277f225b419a0eeb3cbec76bcc
+    retain_host Resources/CivilizationIV Resources/CivilizationIV b304ab4fd374e3213b5bce9ff12b960d8258d17a540aec5baf5facf972f833df
+fi
 codesign --force --sign - --options runtime "$app"
 codesign --verify --deep --strict "$app"
 bash "$scratch/profiles/RuntimePatches/test-virissimo.sh" "$runtime" "$helper/Contents/MacOS/mac32"
