@@ -170,6 +170,7 @@ final class LauncherModel {
         let runtime = contents.appending(path: "Helpers/Mac32.app")
         let entitlements = contents.appending(path: "Resources/runtime.entitlements")
         let enabledSettings = settings.filter { selectedSettings.contains($0.id) }
+        let optionIDs = Set(enabledSettings.map(\.id))
         if let reason = enabledSettings.compactMap(\.unavailableReason).first {
             status = reason
             return
@@ -196,7 +197,7 @@ final class LauncherModel {
             do {
                 let game = try await Task.detached(priority: .userInitiated) {
                     try PreparedGame.prepare(identity, profile: profile, runtime: runtime,
-                                             entitlements: entitlements, logs: logs)
+                                             entitlements: entitlements, logs: logs, optionIDs: optionIDs)
                 }.value
                 lastLog = game.log
                 process = try game.start(settings: enabledSettings) { [weak self] result in

@@ -196,6 +196,7 @@ enum Smoke {
             try checkSettings()
             try checkRecommendedGridSettings()
             try checkFrameRate()
+            try checkNestedLocks()
             for profile in GameProfileCatalog.launchable {
                 let windowOptions = GameProfileCatalog.settings(for: profile, screenSize: nil)
                     .filter { $0.id == GameSetting.windowed.id }
@@ -435,6 +436,37 @@ enum Smoke {
         try SettingsChange.restore([change])
         let restored = try Data(contentsOf: file)
         try expect(restored == original, "failed launch rolls back existing preferences")
+    }
+
+    static func checkNestedLocks() throws {
+        let key = "MAC32_NESTED_CGL"
+        let dxhr = DeusExHRProfile.steam
+        var otherBuild = dxhr
+        otherBuild.steamBuild = "other"
+        try expect(GameProfileCatalog.supported.contains(dxhr), "the tested DXHR edition is supported")
+        for profile in GameProfileCatalog.launchable + [otherBuild] {
+            let options = GameProfileCatalog.settings(for: profile, screenSize: nil)
+                .filter { $0.environment[key] != nil }
+            try expect(profile.environment[key] == nil, "nested locks default to off for \(profile.name)")
+            if profile == dxhr {
+                try expect(options.count == 1 && !options[0].selectedByDefault
+                           && options[0].unavailableReason == nil && options[0].environment == [key: "1"],
+                           "DXHR offers one unchecked OpenGL lock option")
+                let resources = URL(fileURLWithPath: "/Resources", isDirectory: true)
+                for selected in [[], options, [.windowed] + options, [.windowed], []] {
+                    let ids = Set(selected.map(\.id))
+                    let root = try GameProfileCatalog.localMac32Runtime(
+                        for: profile, optionIDs: ids, resources: resources)
+                    let enabled = selected.contains { $0.environment[key] == "1" }
+                    try expect(root?.path == (enabled ? "/Resources/NestedCGL" : nil), "DXHR helper selection")
+                    let other = try GameProfileCatalog.localMac32Runtime(
+                        for: otherBuild, optionIDs: ids, resources: resources)
+                    try expect(other == nil, "another DXHR build cannot select the experimental runtime")
+                }
+            } else {
+                try expect(options.isEmpty, "no nested lock option for \(profile.name) on this build")
+            }
+        }
     }
 
     static func checkFrameRate() throws {
