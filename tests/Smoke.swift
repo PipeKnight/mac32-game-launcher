@@ -454,12 +454,13 @@ enum Smoke {
                            "DXHR offers one unchecked OpenGL lock option")
                 let resources = URL(fileURLWithPath: "/Resources", isDirectory: true)
                 for selected in [[], options, [.windowed] + options, [.windowed], []] {
+                    let ids = Set(selected.map(\.id))
                     let root = try GameProfileCatalog.localMac32Runtime(
-                        for: profile, settings: selected, resources: resources)
+                        for: profile, optionIDs: ids, resources: resources)
                     let enabled = selected.contains { $0.environment[key] == "1" }
                     try expect(root?.path == (enabled ? "/Resources/NestedCGL" : nil), "DXHR helper selection")
                     let other = try GameProfileCatalog.localMac32Runtime(
-                        for: otherBuild, settings: selected, resources: resources)
+                        for: otherBuild, optionIDs: ids, resources: resources)
                     try expect(other == nil, "another DXHR build cannot select the experimental runtime")
                 }
             } else {
