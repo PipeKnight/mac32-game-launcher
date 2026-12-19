@@ -22,7 +22,8 @@ for name in ('MacOS/Mac32GameLauncher', 'Helpers/game_loader', 'Resources/LICENS
              'Resources/CivilizationIV/LICENSE-Python-2.6.txt'):
     if not (root / name).stat().st_size:
         sys.exit('Empty file: ' + name)
-for folder, manifest in [('Helpers', 'Resources'), ('Resources/CivilizationIV', 'Resources/CivilizationIV')]:
+for folder, manifest in [('Helpers', 'Resources'), ('Resources/CivilizationIV', 'Resources/CivilizationIV'),
+                         ('Resources/NestedCGL', 'Resources/NestedCGL')]:
     records = json.loads((root / manifest / 'mac32-runtime.json').read_text())['files']
     if len({r['relativePath'] for r in records}) != 5:
         sys.exit('Incomplete runtime manifest')

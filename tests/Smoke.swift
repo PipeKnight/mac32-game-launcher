@@ -452,6 +452,16 @@ enum Smoke {
                 try expect(options.count == 1 && !options[0].selectedByDefault
                            && options[0].unavailableReason == nil && options[0].environment == [key: "1"],
                            "DXHR offers one unchecked OpenGL lock option")
+                let resources = URL(fileURLWithPath: "/Resources", isDirectory: true)
+                for selected in [[], options, [.windowed] + options, [.windowed], []] {
+                    let root = try GameProfileCatalog.localMac32Runtime(
+                        for: profile, settings: selected, resources: resources)
+                    let enabled = selected.contains { $0.environment[key] == "1" }
+                    try expect(root?.path == (enabled ? "/Resources/NestedCGL" : nil), "DXHR helper selection")
+                    let other = try GameProfileCatalog.localMac32Runtime(
+                        for: otherBuild, settings: selected, resources: resources)
+                    try expect(other == nil, "another DXHR build cannot select the experimental runtime")
+                }
             } else {
                 try expect(options.isEmpty, "no nested lock option for \(profile.name) on this build")
             }

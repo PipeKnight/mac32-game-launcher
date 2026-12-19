@@ -196,7 +196,7 @@ final class LauncherModel {
             do {
                 let game = try await Task.detached(priority: .userInitiated) {
                     try PreparedGame.prepare(identity, profile: profile, runtime: runtime,
-                                             entitlements: entitlements, logs: logs)
+                                             entitlements: entitlements, logs: logs, settings: enabledSettings)
                 }.value
                 lastLog = game.log
                 process = try game.start(settings: enabledSettings) { [weak self] result in

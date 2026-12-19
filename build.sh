@@ -99,9 +99,15 @@ if [[ "$(git -C "$LLVM" rev-parse HEAD)" != "$llvm_revision" || -n "$(git -C "$L
     exit 1
 fi
 
-make -C "$runtime" -j"$jobs" CC="/usr/bin/clang -isysroot \"$sdk\"" mac32
-make -C "$runtime" -j"$jobs" app
-"$runtime/bin/mac32" selftest
+# Split before compiling so the default helper and guest libraries remain unchanged.
+nested="$scratch/nested"
+cp -R "$runtime" "$nested"
+git -C "$nested" apply "$scratch/profiles/RuntimePatches/mac32-nested-cgl.patch"
+for tree in "$runtime" "$nested"; do
+    make -C "$tree" -j"$jobs" CC="/usr/bin/clang -isysroot \"$sdk\"" mac32
+    make -C "$tree" -j"$jobs" app
+    "$tree/bin/mac32" selftest
+done
 
 lego_revision="$(cat "$scratch/profiles/Legosaga/loader-revision")"
 lego_source="${MAC32_LEGO_SOURCE:-$scratch/lego-source}"
@@ -129,13 +135,8 @@ output="$(mktemp -d "$project/build/launcher.XXXXXX")"
 app="$output/Mac32 Game Launcher.app"
 helper="$app/Contents/Helpers/Mac32.app"
 resources="$app/Contents/Resources"
-mkdir -p "$helper/Contents/MacOS/guest" "$resources" "$app/Contents/MacOS"
+mkdir -p "$app/Contents/Helpers" "$resources" "$app/Contents/MacOS"
 cp "$project/launcher/Info.plist" "$app/Contents/Info.plist"
-cp "$runtime/Mac32.app/Contents/Info.plist" "$helper/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c 'Delete :CFBundleDocumentTypes' "$helper/Contents/Info.plist"
-cp "$runtime/Mac32.app/Contents/MacOS/mac32" "$helper/Contents/MacOS/"
-# Keep function names for stack traces, but omit the debug map's local build paths.
-strip -S "$helper/Contents/MacOS/mac32"
 cp "$lego_loader" "$app/Contents/Helpers/game_loader"
 strip -S "$app/Contents/Helpers/game_loader"
 codesign --force --sign - "$app/Contents/Helpers/game_loader"
@@ -162,9 +163,6 @@ for adapter in "$app/Contents/Helpers/"*.dylib; do
     install_name_tool -id "@rpath/${adapter##*/}" "$adapter"
     codesign --force --sign - "$adapter"
 done
-for name in libmac32rt libmac32cxx libmac32cxx2 libmac32ios; do
-    cp "$runtime/Mac32.app/Contents/MacOS/guest/$name.dylib" "$helper/Contents/MacOS/guest/"
-done
 cp "$project/launcher/runtime.entitlements" "$resources/"
 bash "$scratch/profiles/CivilizationIV/stage-runtime.sh" \
     "$MAC32_CIV4_RUNTIME" "$MAC32_CIV4_PYTHON_IMAGE" "$resources/CivilizationIV" \
@@ -179,11 +177,22 @@ cp "$LLVM/LICENSE.TXT" "$resources/LICENSE-LLVM.txt"
 xcrun swiftc -swift-version 6 -target arm64-apple-macos15.0 -O \
     -o "$app/Contents/MacOS/Mac32GameLauncher" "$project/launcher/"*.swift "${profiles[@]}" "${swift_grid_sites[@]}"
 
-for library in "$helper/Contents/MacOS/guest/"*.dylib; do
-    codesign --force --sign - "$library"
-done
-codesign --force --sign - --options runtime --entitlements "$resources/runtime.entitlements" "$helper"
-/usr/bin/python3 - "$helper" "$resources/mac32-runtime.json" "$upstream" <<'PY'
+stage_helper() {
+    local tree="$1" target="$2" manifest="$3" name library
+    mkdir -p "$target/Contents/MacOS/guest"
+    cp "$tree/Mac32.app/Contents/Info.plist" "$target/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Delete :CFBundleDocumentTypes' "$target/Contents/Info.plist"
+    cp "$tree/Mac32.app/Contents/MacOS/mac32" "$target/Contents/MacOS/"
+    # Keep function names for stack traces, but omit the debug map's local build paths.
+    strip -S "$target/Contents/MacOS/mac32"
+    for name in libmac32rt libmac32cxx libmac32cxx2 libmac32ios; do
+        library="$target/Contents/MacOS/guest/$name.dylib"
+        cp "$tree/Mac32.app/Contents/MacOS/guest/$name.dylib" "$library"
+        codesign --force --sign - "$library"
+    done
+    codesign --force --sign - --options runtime --entitlements "$resources/runtime.entitlements" "$target"
+    codesign --verify --deep --strict "$target"
+    /usr/bin/python3 - "$target" "$manifest" "$upstream" <<'PY'
 import hashlib, json, pathlib, sys
 
 root = pathlib.Path(sys.argv[1])
@@ -199,7 +208,11 @@ pathlib.Path(sys.argv[2]).write_text(json.dumps({
     "schemaVersion": 1, "revision": sys.argv[3], "files": entries,
 }, indent=2) + "\n")
 PY
+}
+stage_helper "$runtime" "$helper" "$resources/mac32-runtime.json"
+stage_helper "$nested" "$resources/NestedCGL/Mac32.app" "$resources/NestedCGL/mac32-runtime.json"
 codesign --force --sign - --options runtime "$app"
 codesign --verify --deep --strict "$app"
 bash "$scratch/profiles/RuntimePatches/test-virissimo.sh" "$runtime" "$helper/Contents/MacOS/mac32"
+bash "$scratch/profiles/RuntimePatches/test-virissimo.sh" "$nested" "$resources/NestedCGL/Mac32.app/Contents/MacOS/mac32" nested
 printf '\nApplication: %s\n' "$app"

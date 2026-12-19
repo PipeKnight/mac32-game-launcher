@@ -59,7 +59,7 @@ struct PreparedGame: Sendable {
 
     static func prepare(
         _ selection: GameIdentity, profile: GameProfile, runtime: URL, entitlements: URL, logs: URL,
-        freshPreferences: Bool = false
+        freshPreferences: Bool = false, settings: [GameSetting] = []
     ) throws -> Self {
         let identity = try GameIdentity.read(selection.app)
         guard try identity.match() == profile else {
@@ -120,9 +120,10 @@ struct PreparedGame: Sendable {
         }
 
         let helper = session.appending(path: "Mac32.app", directoryHint: .isDirectory)
-        let localRuntime = try GameProfileCatalog.localMac32Runtime(for: profile)
+        let resources = entitlements.deletingLastPathComponent()
+        let localRuntime = try GameProfileCatalog.localMac32Runtime(for: profile, settings: settings, resources: resources)
         let source = localRuntime?.appending(path: "Mac32.app") ?? runtime
-        let manifest = (localRuntime ?? entitlements.deletingLastPathComponent()).appending(path: "mac32-runtime.json")
+        let manifest = (localRuntime ?? resources).appending(path: "mac32-runtime.json")
         try sign(["--verify", "--deep", "--strict", source.path], output: output)
         try files.copyItem(at: source, to: helper)
         let payload = try RuntimePayload.verify(in: helper, manifest: manifest)
