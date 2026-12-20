@@ -447,6 +447,7 @@ enum Smoke {
         for profile in GameProfileCatalog.launchable + [otherBuild] {
             let settings = GameProfileCatalog.settings(for: profile, screenSize: nil)
             let options = settings.filter { $0.environment[key] != nil }
+            let panel = settings.filter { $0.environment["MAC32_FRAME_RATE_PANEL"] != nil }
             let cache = settings.filter { $0.id == DeusExHRProfile.sharedConstants.id }
             try expect(profile.environment[key] == nil, "nested locks default to off for \(profile.name)")
             if profile == dxhr {
@@ -456,18 +457,22 @@ enum Smoke {
                 let resources = URL(fileURLWithPath: "/Resources", isDirectory: true)
                 try expect(cache.count == 1 && !cache[0].selectedByDefault && cache[0].environment.isEmpty
                            && cache[0].unavailableReason == nil, "DXHR shader cache is an independent opt-in")
-                for selected in [[], options, [.windowed] + options, [.windowed], cache, cache + options, []] {
+                try expect(panel.count == 1 && !panel[0].selectedByDefault
+                           && panel[0].environment == ["MAC32_FRAME_RATE_PANEL": "1"],
+                           "DXHR frame rate display is independent of nested locks")
+                for selected in [[], options, [.windowed] + options, [.windowed], cache, cache + options,
+                                 panel, panel + options, panel + cache, []] {
                     let ids = Set(selected.map(\.id))
                     let root = try GameProfileCatalog.localMac32Runtime(
                         for: profile, optionIDs: ids, resources: resources)
-                    let enabled = selected.contains { $0.environment[key] == "1" }
+                    let enabled = selected.contains { $0.environment[key] == "1" || $0.environment["MAC32_FRAME_RATE_PANEL"] == "1" }
                     try expect(root?.path == (enabled ? "/Resources/NestedCGL" : nil), "DXHR helper selection")
                     let other = try GameProfileCatalog.localMac32Runtime(
                         for: otherBuild, optionIDs: ids, resources: resources)
                     try expect(other == nil, "another DXHR build cannot select the experimental runtime")
                 }
             } else {
-                try expect(options.isEmpty && cache.isEmpty, "no experimental DXHR options for \(profile.name) on this build")
+                try expect(options.isEmpty && cache.isEmpty && panel.isEmpty, "no DXHR options for \(profile.name) on this build")
             }
         }
     }
@@ -482,19 +487,25 @@ enum Smoke {
         guard let overlay = options.first(where: { $0.id == DeusExHRProfile.frameRate.id }) else {
             throw LauncherError("Missing frame rate option.")
         }
-        try expect(!overlay.selectedByDefault, "the Feral overlay is opt-in")
-        var env = [String: String]()
-        for enabled in [true, false] {
-            guard let change = try GameProfileCatalog.prepareIsolatedLaunch(
-                for: profile, app: home, home: home, settings: enabled ? [overlay] : [],
-                environment: &env, backupDirectory: home
-            ) else { throw LauncherError("Expected the overlay setting to change.") }
-            let (_, xml) = try FeralPreferences.read(change.file, game: profile.name)
+        try expect(!overlay.selectedByDefault, "the frame rate panel is opt-in")
+        let file = home.appending(path: "Library/Application Support/Feral Interactive/\(DeusExHRProfile.feralName)/Preferences Data")
+        let path = ["HKEY_CURRENT_USER", "Software", "IndirectX", "Direct3D", "Config"]
+        _ = try FeralPreferences.prepare(["ShowPerformanceStats": "1"], keys: path, file: file,
+                                         backup: home.appending(path: "seed"), game: profile.name)
+        for enabled in [true, false, true] {
+            let settings = enabled ? [overlay] : []
+            var env = profile.environment
+            for setting in settings { env.merge(setting.environment) { _, rhs in rhs } }
+            _ = try GameProfileCatalog.prepareIsolatedLaunch(
+                for: profile, app: home, home: home, settings: settings, environment: &env, backupDirectory: home)
+            try expect(env["MAC32_FRAME_RATE_PANEL"] == (enabled ? "1" : nil) && env["MAC32_NESTED_CGL"] == nil,
+                       "only the panel follows the display setting")
+            let (_, xml) = try FeralPreferences.read(file, game: profile.name)
             let key = FeralPreferences.registryKey(["HKEY_CURRENT_USER", "Software", "IndirectX", "Direct3D", "Config"],
                                                    in: xml.rootElement()!)
             let entries = try key?.nodes(forXPath: "value[@name='ShowPerformanceStats' and @type='integer']")
-            try expect(entries?.count == 1 && entries?.first?.stringValue == (enabled ? "1" : "0"),
-                       "the same isolated registry can enable and disable Feral's overlay")
+            try expect(entries?.count == 1 && entries?.first?.stringValue == "0",
+                       "the old in-game frame display stays disabled when upgrading and toggling")
         }
     }
 
