@@ -211,17 +211,22 @@ PY
 }
 stage_helper "$runtime" "$helper" "$resources/mac32-runtime.json"
 stage_helper "$nested" "$resources/NestedCGL/Mac32.app" "$resources/NestedCGL/mac32-runtime.json"
-# Release builds keep the two existing signed hosts byte-identical to Preview 34.
+# Preview 35 supplies all three release hosts. Preview 34 only has the first two.
 # The guest libraries, plist and resource seals must already match the clean build.
-if [[ -n "${MAC32_PREVIEW34_APP:-}" ]]; then
-    codesign --verify --deep --strict "$MAC32_PREVIEW34_APP"
+if [[ -n "${MAC32_PREVIEW35_APP:-}" && -n "${MAC32_PREVIEW34_APP:-}" ]]; then
+    printf 'Choose only one signed host source.\n' >&2
+    exit 2
+fi
+prior_app="${MAC32_PREVIEW35_APP:-${MAC32_PREVIEW34_APP:-}}"
+if [[ -n "$prior_app" ]]; then
+    codesign --verify --deep --strict "$prior_app"
     retain_host() {
         local folder="$1" record="$2" digest="$3"
-        local previous="$MAC32_PREVIEW34_APP/Contents/$folder/Mac32.app"
+        local previous="$prior_app/Contents/$folder/Mac32.app"
         local target="$app/Contents/$folder/Mac32.app"
-        local manifest="$MAC32_PREVIEW34_APP/Contents/$record/mac32-runtime.json"
+        local manifest="$prior_app/Contents/$record/mac32-runtime.json"
         [[ "$(shasum -a 256 < "$manifest")" == "$digest  -" ]] || {
-            printf 'Unexpected Preview 34 manifest: %s\n' "$record" >&2
+            printf 'Unexpected runtime manifest: %s\n' "$record" >&2
             exit 1
         }
         cp "$previous/Contents/MacOS/mac32" "$target/Contents/MacOS/mac32"
@@ -230,7 +235,7 @@ import hashlib, json, pathlib, sys
 for entry in json.loads(pathlib.Path(sys.argv[1]).read_bytes())["files"]:
     data = (pathlib.Path(sys.argv[2]) / entry["relativePath"]).read_bytes()
     if hashlib.sha256(data).hexdigest() != entry["sha256"]:
-        sys.exit("Preview 34 mismatch: " + entry["relativePath"])
+        sys.exit("Runtime mismatch: " + entry["relativePath"])
 PY
         diff -qr "$previous" "$target"
         codesign --verify --deep --strict "$target"
@@ -238,6 +243,9 @@ PY
     }
     retain_host Helpers Resources 3a5d75a7ea9f5c453f0ca21051e6061fc300b6277f225b419a0eeb3cbec76bcc
     retain_host Resources/CivilizationIV Resources/CivilizationIV b304ab4fd374e3213b5bce9ff12b960d8258d17a540aec5baf5facf972f833df
+    if [[ -n "${MAC32_PREVIEW35_APP:-}" ]]; then
+        retain_host Resources/NestedCGL Resources/NestedCGL 838717df07dd15b02faf116e084b03357d16d57819eb7dcb61337b6a9e6aab94
+    fi
 fi
 codesign --force --sign - --options runtime "$app"
 codesign --verify --deep --strict "$app"

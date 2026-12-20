@@ -445,15 +445,18 @@ enum Smoke {
         otherBuild.steamBuild = "other"
         try expect(GameProfileCatalog.supported.contains(dxhr), "the tested DXHR edition is supported")
         for profile in GameProfileCatalog.launchable + [otherBuild] {
-            let options = GameProfileCatalog.settings(for: profile, screenSize: nil)
-                .filter { $0.environment[key] != nil }
+            let settings = GameProfileCatalog.settings(for: profile, screenSize: nil)
+            let options = settings.filter { $0.environment[key] != nil }
+            let cache = settings.filter { $0.id == DeusExHRProfile.sharedConstants.id }
             try expect(profile.environment[key] == nil, "nested locks default to off for \(profile.name)")
             if profile == dxhr {
                 try expect(options.count == 1 && !options[0].selectedByDefault
                            && options[0].unavailableReason == nil && options[0].environment == [key: "1"],
                            "DXHR offers one unchecked OpenGL lock option")
                 let resources = URL(fileURLWithPath: "/Resources", isDirectory: true)
-                for selected in [[], options, [.windowed] + options, [.windowed], []] {
+                try expect(cache.count == 1 && !cache[0].selectedByDefault && cache[0].environment.isEmpty
+                           && cache[0].unavailableReason == nil, "DXHR shader cache is an independent opt-in")
+                for selected in [[], options, [.windowed] + options, [.windowed], cache, cache + options, []] {
                     let ids = Set(selected.map(\.id))
                     let root = try GameProfileCatalog.localMac32Runtime(
                         for: profile, optionIDs: ids, resources: resources)
@@ -464,7 +467,7 @@ enum Smoke {
                     try expect(other == nil, "another DXHR build cannot select the experimental runtime")
                 }
             } else {
-                try expect(options.isEmpty, "no nested lock option for \(profile.name) on this build")
+                try expect(options.isEmpty && cache.isEmpty, "no experimental DXHR options for \(profile.name) on this build")
             }
         }
     }
