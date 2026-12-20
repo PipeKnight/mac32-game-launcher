@@ -211,7 +211,7 @@ PY
 }
 stage_helper "$runtime" "$helper" "$resources/mac32-runtime.json"
 stage_helper "$nested" "$resources/NestedCGL/Mac32.app" "$resources/NestedCGL/mac32-runtime.json"
-# Preview 35 supplies all three release hosts. Preview 34 only has the first two.
+# Reuse only the two unchanged hosts. Always rebuild the corrected NestedCGL.
 # The guest libraries, plist and resource seals must already match the clean build.
 if [[ -n "${MAC32_PREVIEW35_APP:-}" && -n "${MAC32_PREVIEW34_APP:-}" ]]; then
     printf 'Choose only one signed host source.\n' >&2
@@ -243,9 +243,6 @@ PY
     }
     retain_host Helpers Resources 3a5d75a7ea9f5c453f0ca21051e6061fc300b6277f225b419a0eeb3cbec76bcc
     retain_host Resources/CivilizationIV Resources/CivilizationIV b304ab4fd374e3213b5bce9ff12b960d8258d17a540aec5baf5facf972f833df
-    if [[ -n "${MAC32_PREVIEW35_APP:-}" ]]; then
-        retain_host Resources/NestedCGL Resources/NestedCGL 838717df07dd15b02faf116e084b03357d16d57819eb7dcb61337b6a9e6aab94
-    fi
 fi
 codesign --force --sign - --options runtime "$app"
 codesign --verify --deep --strict "$app"
