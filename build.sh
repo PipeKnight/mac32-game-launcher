@@ -103,6 +103,7 @@ fi
 nested="$scratch/nested"
 cp -R "$runtime" "$nested"
 git -C "$nested" apply "$scratch/profiles/RuntimePatches/mac32-nested-cgl.patch"
+git -C "$nested" apply "$scratch/profiles/RuntimePatches/mac32-frame-panel.patch"
 for tree in "$runtime" "$nested"; do
     make -C "$tree" -j"$jobs" CC="/usr/bin/clang -isysroot \"$sdk\"" mac32
     make -C "$tree" -j"$jobs" app
