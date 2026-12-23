@@ -2,7 +2,7 @@
 
 A native Apple silicon launcher for legacy Mac games. It runs original 32-bit game code, supports selected replacement engines and offers display and save fixes for games that already run under Rosetta.
 
-**[Download Preview 38 for Apple silicon](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.2.7)** · [DMG](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.7/Mac32-Game-Launcher-Preview-38.dmg) · [ZIP](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.7/Mac32-Game-Launcher-Preview-38.zip) · [SHA-256](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.7/SHA256SUMS)
+**[Download Preview 39 for Apple silicon](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.2.8)** · [DMG](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.8/Mac32-Game-Launcher-Preview-39.dmg) · [ZIP](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.8/Mac32-Game-Launcher-Preview-39.zip) · [SHA-256](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.8/SHA256SUMS)
 
 Requires macOS 15 or later and Rosetta. Open the DMG and drag the app to Applications, or extract the ZIP. Both contain the same ad-hoc signed, unnotarized app. Games are not included.
 
@@ -16,7 +16,7 @@ Requires macOS 15 or later and Rosetta. Open the DMG and drag the app to Applica
 
 ## Supported Games
 
-Preview 38 (v0.2.7) lists **32 Mac editions** tested on Apple M4, macOS 15.7.7. Of these, 26 need compatibility fixes. The six marked **Optional** are listed for specific display or storage improvements even when the game runs directly. Steam numbers are **App ID / build ID**.
+Preview 39 (v0.2.8) lists **32 Mac editions** tested on Apple M4, macOS 15.7.7. Of these, 26 need compatibility fixes. The six marked **Optional** are listed for specific display or storage improvements even when the game runs directly. Steam numbers are **App ID / build ID**.
 
 | Game | Status |
 | --- | --- |
@@ -90,7 +90,7 @@ The script pins mac32, LLVM and the shared patches from DiRT 3 v0.5.2, then appl
 
 The full build also needs `MAC32_CIV4_RUNTIME` (the `Mac32.app` produced by [the compatibility runtime build](https://github.com/PipeKnight/mac-game-compatibility#build-the-runtime)) and `MAC32_CIV4_PYTHON_IMAGE` (the [Python.org 2.6.6 i386/PPC installer image](https://www.python.org/downloads/release/python-266/)). It checks the image digest and extracts the guest framework files without running the installer.
 
-The Preview 38 release build sets `MAC32_PREVIEW35_APP` to the app extracted from the [Preview 35 ZIP](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.2.4). This preserves the standard and Civilization IV helpers byte for byte. The script verifies their signatures, pinned manifests and every runtime file. It always rebuilds NestedCGL with the AppKit lock fix and the frame rate panel. Leave both `MAC32_PREVIEW35_APP` and the older `MAC32_PREVIEW34_APP` unset to use freshly compiled hosts for development.
+Rebuild the Civilization IV helper from the revision in `profiles-revision`. Leave `MAC32_PREVIEW35_APP` and `MAC32_PREVIEW34_APP` unset. Older helpers can run out of thread slots in games that track guest threads. The build starts and joins 512 workers with tracking off and on in each staged helper. It also checks that Civilization IV can reuse a caller-owned stack after the worker exits.
 
 The build incorporates selected changes from [Jayson Virissimo’s mac32 fork](https://github.com/jaysonvirissimo/mac32/tree/391c7038eb7cbcbd244e085b9bc85d38065f2ac0) for Carbon windows and input, Objective-C, C++, CoreFoundation, OpenGL, audio, video, formatting, compression and semaphores. All three runtimes call simple host functions through a shorter dispatcher and handle common memory and pthread operations in 32-bit code. DXHR uses the separate `NestedCGL` helper when **Show frame rate** or **Optimize nested OpenGL locks** is checked. Only the latter enables the lock optimization. It adapts his nested OpenGL locking work to handle mixed CGL and AppKit calls. His [DXHR Mac Launcher](https://github.com/jaysonvirissimo/dxhr-mac-launcher) informed edition detection, the original Feral frame counter option, session reports and archive checks.
 
@@ -98,7 +98,7 @@ The signed helper runs 40 i386 tests during a normal build. They include direct 
 
 Run `bash tests/check-archive.sh "/path/to/Mac32 Game Launcher.app"` to check a local ZIP round trip, including the extracted app’s signature, runtime digests, notices and build paths.
 
-The [Preview 38 runtime source archive](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.7/Mac32-Preview-38-Runtime-Source.tar.gz) contains all three modified mac32 programs under GPL-3.0-or-later, with the patches already applied, the LLVM library sources, third-party notices and a standalone build script. Extract to a path without spaces and run `bash build.sh` in the extracted directory. Building these components does not require the private game profiles. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
+The [Preview 39 runtime source archive](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.8/Mac32-Preview-39-Runtime-Source.tar.gz) contains all three modified mac32 programs under GPL-3.0-or-later, with the patches already applied, the LLVM library sources, third-party notices and a standalone build script. Extract to a path without spaces and run `bash build.sh` in the extracted directory. Building these components does not require the private game profiles. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
 
 The Intel helper allows dynamic loading of Valve's signed Steam client library from the user's installation. mac32 checks its Valve code-signing requirement before loading it. The native launcher keeps standard library validation.
 

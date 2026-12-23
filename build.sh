@@ -7,6 +7,11 @@ if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--smoke" ) ]]; then
     exit 2
 fi
 
+if [[ -n "${MAC32_PREVIEW35_APP:-}${MAC32_PREVIEW34_APP:-}" ]]; then
+    printf 'Old helpers cannot retire tracked workers. Unset MAC32_PREVIEW35_APP and MAC32_PREVIEW34_APP.\n' >&2
+    exit 2
+fi
+
 profile_source="${MAC32_COMPATIBILITY_SOURCE:-$project/../mac-game-compatibility}"
 profile_revision="$(cat "$project/profiles-revision")"
 if ! git -C "$profile_source" cat-file -e "$profile_revision^{commit}" 2>/dev/null; then
@@ -15,7 +20,8 @@ if ! git -C "$profile_source" cat-file -e "$profile_revision^{commit}" 2>/dev/nu
     exit 1
 fi
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/mac32-game-launcher.XXXXXX")"
-git -C "$profile_source" archive "$profile_revision" profiles | tar -xf - -C "$scratch"
+git -C "$profile_source" archive "$profile_revision" profiles tests/thread_lifetime_i386.c \
+    tests/guest_thread_state_i386.c tests/pthread_attr_setstack_i386.c | tar -xf - -C "$scratch"
 profiles=("$scratch/profiles/"*.swift)
 grid_sites="$scratch/profiles/GridPatchSites"
 grid_sites_object="$scratch/GridPatchSites.o"
@@ -85,6 +91,7 @@ git -C "$runtime" apply "$scratch/profiles/RuntimePatches/mac32-carbon-close.pat
 while IFS= read -r patch; do
     git -C "$runtime" apply "$scratch/profiles/RuntimePatches/$patch"
 done < "$scratch/profiles/RuntimePatches/virissimo-series"
+git -C "$runtime" apply "$scratch/profiles/RuntimePatches/mac32-retire-common.patch"
 cp "$grid_sites.c" "$grid_sites.h" "$runtime/patches/"
 
 if [[ -n "${MAC32_LLVM_SOURCE:-}" ]]; then
@@ -212,39 +219,15 @@ PY
 }
 stage_helper "$runtime" "$helper" "$resources/mac32-runtime.json"
 stage_helper "$nested" "$resources/NestedCGL/Mac32.app" "$resources/NestedCGL/mac32-runtime.json"
-# Reuse only the two unchanged hosts. Always rebuild the corrected NestedCGL.
-# The guest libraries, plist and resource seals must already match the clean build.
-if [[ -n "${MAC32_PREVIEW35_APP:-}" && -n "${MAC32_PREVIEW34_APP:-}" ]]; then
-    printf 'Choose only one signed host source.\n' >&2
-    exit 2
-fi
-prior_app="${MAC32_PREVIEW35_APP:-${MAC32_PREVIEW34_APP:-}}"
-if [[ -n "$prior_app" ]]; then
-    codesign --verify --deep --strict "$prior_app"
-    retain_host() {
-        local folder="$1" record="$2" digest="$3"
-        local previous="$prior_app/Contents/$folder/Mac32.app"
-        local target="$app/Contents/$folder/Mac32.app"
-        local manifest="$prior_app/Contents/$record/mac32-runtime.json"
-        [[ "$(shasum -a 256 < "$manifest")" == "$digest  -" ]] || {
-            printf 'Unexpected runtime manifest: %s\n' "$record" >&2
-            exit 1
-        }
-        cp "$previous/Contents/MacOS/mac32" "$target/Contents/MacOS/mac32"
-        /usr/bin/python3 - "$manifest" "$target" <<'PY'
-import hashlib, json, pathlib, sys
-for entry in json.loads(pathlib.Path(sys.argv[1]).read_bytes())["files"]:
-    data = (pathlib.Path(sys.argv[2]) / entry["relativePath"]).read_bytes()
-    if hashlib.sha256(data).hexdigest() != entry["sha256"]:
-        sys.exit("Runtime mismatch: " + entry["relativePath"])
-PY
-        diff -qr "$previous" "$target"
-        codesign --verify --deep --strict "$target"
-        cp "$manifest" "$app/Contents/$record/mac32-runtime.json"
-    }
-    retain_host Helpers Resources 3a5d75a7ea9f5c453f0ca21051e6061fc300b6277f225b419a0eeb3cbec76bcc
-    retain_host Resources/CivilizationIV Resources/CivilizationIV b304ab4fd374e3213b5bce9ff12b960d8258d17a540aec5baf5facf972f833df
-fi
+# A stale external Civilization IV host can still be correctly signed. Exercise
+# each staged helper, using the guest libraries that will ship with it.
+check_workers() {
+    bash "$scratch/profiles/RuntimePatches/test-retirement.sh" "$scratch/tests" \
+        "$runtime/guest/libSystem.tbd" "$1/Contents/MacOS/mac32" "$2"
+}
+check_workers "$helper" common
+check_workers "$resources/NestedCGL/Mac32.app" nested
+check_workers "$resources/CivilizationIV/Mac32.app" civilization
 codesign --force --sign - --options runtime "$app"
 codesign --verify --deep --strict "$app"
 bash "$scratch/profiles/RuntimePatches/test-virissimo.sh" "$runtime" "$helper/Contents/MacOS/mac32"
