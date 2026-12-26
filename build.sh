@@ -103,6 +103,7 @@ done < "$scratch/tests/css-shader-series"
 git -C "$profile_source" show "$profile_revision:patches/mac32-css-profile-lock.patch" | git -C "$runtime" apply -
 git -C "$profile_source" show "$profile_revision:patches/mac32-showdown-objc.patch" | git -C "$runtime" apply -
 git -C "$profile_source" show "$profile_revision:patches/mac32-showdown-retina.patch" | git -C "$runtime" apply -
+git -C "$profile_source" show "$profile_revision:patches/mac32-showdown-user-folder.patch" | git -C "$runtime" apply -
 cp "$grid_sites.c" "$grid_sites.h" "$runtime/patches/"
 
 if [[ -n "${MAC32_LLVM_SOURCE:-}" ]]; then
