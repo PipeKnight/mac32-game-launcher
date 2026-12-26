@@ -92,6 +92,9 @@ while IFS= read -r patch; do
     git -C "$runtime" apply "$scratch/profiles/RuntimePatches/$patch"
 done < "$scratch/profiles/RuntimePatches/virissimo-series"
 git -C "$runtime" apply "$scratch/profiles/RuntimePatches/mac32-retire-common.patch"
+for patch in jousting-mono-gc jousting-appkit-layer; do
+    git -C "$profile_source" show "$profile_revision:patches/mac32-$patch.patch" | git -C "$runtime" apply -
+done
 cp "$grid_sites.c" "$grid_sites.h" "$runtime/patches/"
 
 if [[ -n "${MAC32_LLVM_SOURCE:-}" ]]; then
