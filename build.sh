@@ -21,7 +21,9 @@ if ! git -C "$profile_source" cat-file -e "$profile_revision^{commit}" 2>/dev/nu
 fi
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/mac32-game-launcher.XXXXXX")"
 git -C "$profile_source" archive "$profile_revision" profiles tests/thread_lifetime_i386.c \
-    tests/guest_thread_state_i386.c tests/pthread_attr_setstack_i386.c | tar -xf - -C "$scratch"
+    tests/guest_thread_state_i386.c tests/pthread_attr_setstack_i386.c tests/css-shader-series \
+    tests/source_entry_i386.c tests/css_server_i386.c tests/css_forward_i386.s tests/css_caption_i386.c \
+    tools/build-source-entry.sh | tar -xf - -C "$scratch"
 profiles=("$scratch/profiles/"*.swift)
 grid_sites="$scratch/profiles/GridPatchSites"
 grid_sites_object="$scratch/GridPatchSites.o"
@@ -95,6 +97,10 @@ git -C "$runtime" apply "$scratch/profiles/RuntimePatches/mac32-retire-common.pa
 for patch in jousting-mono-gc jousting-appkit-layer; do
     git -C "$profile_source" show "$profile_revision:patches/mac32-$patch.patch" | git -C "$runtime" apply -
 done
+while IFS= read -r patch; do
+    git -C "$profile_source" show "$profile_revision:patches/$patch" | git -C "$runtime" apply -
+done < "$scratch/tests/css-shader-series"
+git -C "$profile_source" show "$profile_revision:patches/mac32-css-profile-lock.patch" | git -C "$runtime" apply -
 cp "$grid_sites.c" "$grid_sites.h" "$runtime/patches/"
 
 if [[ -n "${MAC32_LLVM_SOURCE:-}" ]]; then
@@ -147,6 +153,7 @@ app="$output/Mac32 Game Launcher.app"
 helper="$app/Contents/Helpers/Mac32.app"
 resources="$app/Contents/Resources"
 mkdir -p "$app/Contents/Helpers" "$resources" "$app/Contents/MacOS"
+bash "$scratch/tools/build-source-entry.sh" "$scratch/tests" "$runtime/guest/libSystem.tbd" "$resources/Source/hl2_osx"
 cp "$project/launcher/Info.plist" "$app/Contents/Info.plist"
 cp "$lego_loader" "$app/Contents/Helpers/game_loader"
 strip -S "$app/Contents/Helpers/game_loader"
@@ -215,9 +222,13 @@ entries = []
 for relative in files:
     data = (root / relative).read_bytes()
     entries.append({"relativePath": relative, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
-pathlib.Path(sys.argv[2]).write_text(json.dumps({
-    "schemaVersion": 1, "revision": sys.argv[3], "files": entries,
-}, indent=2) + "\n")
+manifest = pathlib.Path(sys.argv[2])
+payload = {"schemaVersion": 1, "revision": sys.argv[3], "files": entries}
+if root.parent.name == "Helpers":
+    relative = "Source/hl2_osx"
+    data = (manifest.parent / relative).read_bytes()
+    payload["source"] = {"relativePath": relative, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+manifest.write_text(json.dumps(payload, indent=2) + "\n")
 PY
 }
 stage_helper "$runtime" "$helper" "$resources/mac32-runtime.json"

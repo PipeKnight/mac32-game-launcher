@@ -38,6 +38,23 @@ enum Smoke {
             try expect(good.files.count == RuntimePayload.required.count, "runtime includes all guest libraries")
             try expect((try? RuntimePayload.verify(in: URL(fileURLWithPath: args[2]), manifest: manifest)) == nil,
                        "a changed guest library invalidates the payload")
+            if good.source != nil {
+                let entry = try good.sourceEntry(in: manifest.deletingLastPathComponent())
+                let files = FileManager.default
+                let root = files.temporaryDirectory.appending(path: UUID().uuidString)
+                try files.createDirectory(at: root, withIntermediateDirectories: false)
+                defer { try? files.removeItem(at: root) }
+                try files.createDirectory(at: root.appending(path: "Source"), withIntermediateDirectories: false)
+                let test = root.appending(path: "Source/hl2_osx")
+                try files.createSymbolicLink(at: test, withDestinationURL: entry)
+                try expect((try? good.sourceEntry(in: root)) == nil, "linked Source entry refused")
+                try files.removeItem(at: test)
+                var data = try Data(contentsOf: entry)
+                data[data.count-1] ^= 1
+                try data.write(to: test)
+                try expect((try? good.sourceEntry(in: root)) == nil, "changed Source entry refused")
+                print("Verified Source entry; symlink and single-byte modification refused.")
+            }
             print("Verified runtime payload \(good.revision); mismatched copy refused.")
         case "--saga-preparation" where args.count == 2 || args.count == 5:
             let identity = try GameIdentity.read(URL(fileURLWithPath: args[1]))
@@ -216,7 +233,7 @@ enum Smoke {
                 if AmnesiaProfile.editions.contains(profile) {
                     try checkAmnesiaDisplay(identity.app, profile: profile)
                 }
-                if identity.app.lastPathComponent == "liblist.gam", let steamID = profile.steamID {
+                if ["liblist.gam", "gameinfo.txt"].contains(identity.app.lastPathComponent), let steamID = profile.steamID {
                     let install = identity.app.deletingLastPathComponent().deletingLastPathComponent()
                     try expect(GameProfileCatalog.dataGameSelection(in: install, steamID: steamID) == identity.app,
                                "the Steam app ID selects the correct game data marker")
