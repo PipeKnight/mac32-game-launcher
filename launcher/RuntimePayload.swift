@@ -20,6 +20,20 @@ struct RuntimePayload: Decodable {
     let schemaVersion: Int
     let revision: String
     let files: [File]
+    let source: File?
+
+    func sourceEntry(in resources: URL) throws -> URL {
+        let entry = resources.resolvingSymlinksInPath().appending(path: "Source/hl2_osx")
+        let values = try? entry.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard let source, source.relativePath == "Source/hl2_osx",
+              entry.resolvingSymlinksInPath().path == entry.path,
+              values?.isRegularFile == true, source.bytes > 0, values?.fileSize == source.bytes,
+              (try? GameIdentity.hash(entry)) == source.sha256,
+              GameIdentity.architectures(of: entry) == ["i386"] else {
+            throw LauncherError("The bundled Source entry is missing or invalid.")
+        }
+        return entry
+    }
 
     static func verify(in app: URL, manifest: URL) throws -> Self {
         let root = app.resolvingSymlinksInPath()

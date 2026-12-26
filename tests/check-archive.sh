@@ -16,7 +16,7 @@ diff -qr "$app" "$copy"
 import hashlib, json, pathlib, sys
 
 root = pathlib.Path(sys.argv[1])
-for name in ('MacOS/Mac32GameLauncher', 'Helpers/game_loader', 'Resources/LICENSE-LLVM.txt',
+for name in ('MacOS/Mac32GameLauncher', 'Helpers/game_loader', 'Resources/Source/hl2_osx', 'Resources/LICENSE-LLVM.txt',
              'Resources/COPYING', 'Resources/NOTICE', 'Resources/mac32-third-party.md',
              'Resources/LICENSE-Steamworks.NET.txt', 'Resources/LICENSE-MacLauncher.txt',
              'Resources/CivilizationIV/LICENSE-Python-2.6.txt'):
@@ -24,7 +24,13 @@ for name in ('MacOS/Mac32GameLauncher', 'Helpers/game_loader', 'Resources/LICENS
         sys.exit('Empty file: ' + name)
 for folder, manifest in [('Helpers', 'Resources'), ('Resources/CivilizationIV', 'Resources/CivilizationIV'),
                          ('Resources/NestedCGL', 'Resources/NestedCGL')]:
-    records = json.loads((root / manifest / 'mac32-runtime.json').read_text())['files']
+    payload = json.loads((root / manifest / 'mac32-runtime.json').read_text())
+    records = payload['files']
+    if folder == 'Helpers':
+        name = 'Source/hl2_osx'
+        data = (root / manifest / name).read_bytes()
+        if payload.get('source') != {'relativePath': name, 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}:
+            sys.exit('Source entry mismatch')
     if len({r['relativePath'] for r in records}) != 5:
         sys.exit('Incomplete runtime manifest')
     for r in records:

@@ -56,6 +56,7 @@ struct PreparedGame: Sendable {
     let profile: GameProfile
     let log: URL
     var rosettaAdapter: URL? = nil
+    var bundledGuest: URL? = nil
 
     static func prepare(
         _ selection: GameIdentity, profile: GameProfile, runtime: URL, entitlements: URL, logs: URL,
@@ -151,8 +152,12 @@ struct PreparedGame: Sendable {
         try sign(["--force", "--sign", "-", "--options", "runtime", "--entitlements",
                   entitlements.path, helper.path], output: output)
         try sign(["--verify", "--deep", "--strict", helper.path], output: output)
+        var guest: URL?
+        if profile == SourceProfile.steam {
+            guest = try payload.sourceEntry(in: resources)
+        }
         return Self(executable: helper.appending(path: "Contents/MacOS/mac32"),
-                    app: identity.app, profile: profile, log: log)
+                    app: identity.app, profile: profile, log: log, bundledGuest: guest)
     }
 
     private static func sign(_ arguments: [String], output: FileHandle,
@@ -197,7 +202,10 @@ struct PreparedGame: Sendable {
             }
             let conditionZero = profile == ConditionZeroProfile.steam
             let original: URL
-            if profile.needsWritableBundleRoot {
+            if profile == SourceProfile.steam {
+                guard let bundledGuest else { throw LauncherError("The Source entry is missing.") }
+                original = bundledGuest
+            } else if profile.needsWritableBundleRoot {
                 guard !conditionZero, profile.isolatedSteamSaves || profile.isolatedOfflineSaves else {
                     throw LauncherError("A writable game directory needs an isolated app profile.")
                 }
@@ -208,7 +216,9 @@ struct PreparedGame: Sendable {
                     ? ConditionZeroProfile.install(for: app).appending(path: profile.executable)
                     : app
             }
-            let libraryDirectories = conditionZero ? [] : bundledLibraries + gameLibraries
+            let libraryDirectories = profile == SourceProfile.steam
+                ? [app.deletingLastPathComponent().deletingLastPathComponent().appending(path: "bin")]
+                : (conditionZero ? [] : bundledLibraries + gameLibraries)
             let libraries = libraryDirectories.flatMap { ["-L", $0.path] }
             process.arguments = ["-v"] + libraries + [original.path] + GameProfileCatalog.mac32GuestArguments(
                 for: profile, settings: settings, temporaryDirectory: temporary
@@ -292,6 +302,13 @@ struct PreparedGame: Sendable {
                 try ConditionZeroProfile.configure(marker: app, home: URL(fileURLWithPath: home),
                                                    process: process, environment: &environment)
             }
+            if profile == SourceProfile.steam {
+                guard saveLock != nil, let home = environment["CFFIXED_USER_HOME"] else {
+                    throw LauncherError("Source needs an isolated profile.")
+                }
+                try SourceProfile.configure(marker: app, home: URL(fileURLWithPath: home),
+                                            process: process, environment: &environment)
+            }
             if let change = try GameProfileCatalog.prepareLaunch(for: profile, backupDirectory: backupDirectory) {
                 changes.append(change)
             }
@@ -368,7 +385,12 @@ struct PreparedGame: Sendable {
         environment["CFFIXED_USER_HOME"] = home.path
         environment["TMPDIR"] = temporary.path
         let network: String
-        if profile == ConditionZeroProfile.steam || profile == ASAMUProfile.steam {
+        if profile == SourceProfile.steam {
+            network = """
+                (deny network*)
+                (allow network-outbound (remote tcp "localhost:*") (remote udp "localhost:*"))
+                """
+        } else if profile == ConditionZeroProfile.steam || profile == ASAMUProfile.steam {
             network = """
                 (deny network*)
                 (allow network-outbound (remote ip "localhost:*"))
@@ -394,7 +416,7 @@ struct PreparedGame: Sendable {
         }
         // These Steam games may try to relaunch the unwrapped game on connection failure.
         let isolatedRelaunch = [
-            PixelHeroesProfile.steam, ConditionZeroProfile.steam, TitanSoulsProfile.steam,
+            PixelHeroesProfile.steam, ConditionZeroProfile.steam, SourceProfile.steam, TitanSoulsProfile.steam,
             ASAMUProfile.steam, PikunikuProfile.steam, GreatPerhapsProfile.steam, BlackBookProfile.steam,
             GameProfileCatalog.thomasWasAlone, BabaIsYouProfile.steam, BlasphemousProfile.steam,
             BotaniculaProfile.steam, ChildrenOfMortaProfile.steam, DeusExHRProfile.steam,
@@ -439,10 +461,12 @@ struct PreparedGame: Sendable {
             ? try sandboxPath(steamUserdata)
             : steamUserdata.path
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        let install = profile == SourceProfile.steam
+            ? app.deletingLastPathComponent().deletingLastPathComponent() : app.deletingLastPathComponent()
         var parameters = ["-c", launch, "mac32-local-saves", sandbox,
                               "-D", "PROFILE=\(try sandboxPath(root))",
                               "-D", "TEMP=\(try sandboxPath(temporary))",
-                              "-D", "INSTALL=\(try sandboxPath(app.deletingLastPathComponent()))",
+                              "-D", "INSTALL=\(try sandboxPath(install))",
                               "-D", "STEAM_USERDATA=\(steamUserdataPath)"]
         if profile == DeusExHRProfile.steam {
             let original = userHome.appending(path: "Library/Application Support/Feral Interactive")
