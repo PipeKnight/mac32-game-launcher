@@ -50,6 +50,8 @@ struct GameProfile: Equatable, Sendable {
     var isolatedOfflineSaves = false
     // Older Unity players save through the signed helper's CFPreferences domain.
     var usesHelperPreferences = false
+    // Some players create configuration files in the root of their own bundle.
+    var needsWritableBundleRoot = false
     var experimental = false
     var runtime: GameRuntime = .mac32
     var localEdition: String? = nil

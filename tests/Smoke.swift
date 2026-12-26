@@ -197,6 +197,7 @@ enum Smoke {
             try checkRecommendedGridSettings()
             try checkFrameRate()
             try checkNestedLocks()
+            try checkLinkedBundle()
             for profile in GameProfileCatalog.launchable {
                 let windowOptions = GameProfileCatalog.settings(for: profile, screenSize: nil)
                     .filter { $0.id == GameSetting.windowed.id }
@@ -242,6 +243,40 @@ enum Smoke {
             }
             print("Smoke checks passed.")
         }
+    }
+
+    static func checkLinkedBundle() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: UUID().uuidString)
+        let source = root.appending(path: "Test Player.app")
+        let data = source.appending(path: "Contents/Resources/Data")
+        try files.createDirectory(at: data, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        try Data([1]).write(to: data.appending(path: "level0"))
+        try Data([2]).write(to: source.appending(path: "Contents/Info.plist"))
+        let temporary = root.appending(path: "Temporary")
+        let bundle = try PreparedGame.linkedBundle(app: source, temporary: temporary)
+        for item in ["Resources", "Info.plist"] {
+            let link = bundle.appending(path: "Contents/\(item)")
+            let original = source.appending(path: "Contents/\(item)")
+            let attributes = try link.resourceValues(forKeys: [.isSymbolicLinkKey])
+            try expect(attributes.isSymbolicLink == true &&
+                       link.resolvingSymlinksInPath().path == original.resolvingSymlinksInPath().path,
+                       "original bundle entry linked")
+        }
+        let config = bundle.appending(path: "Contents/../DebugConfig.txt")
+        try Data([3]).write(to: config)
+        try expect(files.fileExists(atPath: bundle.appending(path: "DebugConfig.txt").path)
+                   && !files.fileExists(atPath: source.appending(path: "DebugConfig.txt").path),
+                   "parent traversal stays inside the temporary bundle")
+        let stale = root.appending(path: "Stale")
+        try files.createSymbolicLink(at: stale, withDestinationURL: source)
+        for path in [temporary, stale] {
+            try expect((try? PreparedGame.linkedBundle(app: source, temporary: path)) == nil,
+                       "existing session data is never reused")
+        }
+        try expect(!files.fileExists(atPath: source.appending(path: source.lastPathComponent).path),
+                   "a symlink cannot redirect a new bundle into the installation")
     }
 
     static func checkSupportedGames(readme: String) throws {

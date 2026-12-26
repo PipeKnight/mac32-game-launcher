@@ -184,6 +184,7 @@ struct PreparedGame: Sendable {
         let temporary = backupDirectory.appending(path: "Temporary", directoryHint: .isDirectory)
         let windowed = GameSetting.isWindowed(settings)
         try output.write(contentsOf: Data("Requested display mode: \(windowed ? "windowed" : "fullscreen")\n".utf8))
+        var guestExecutable: URL?
         switch profile.runtime {
         case .nativeDataEngine:
             process.executableURL = executable
@@ -195,9 +196,18 @@ struct PreparedGame: Sendable {
                 app.appending(path: "Contents/\($0)")
             }
             let conditionZero = profile == ConditionZeroProfile.steam
-            let original = conditionZero
-                ? ConditionZeroProfile.install(for: app).appending(path: profile.executable)
-                : app
+            let original: URL
+            if profile.needsWritableBundleRoot {
+                guard !conditionZero, profile.isolatedSteamSaves || profile.isolatedOfflineSaves else {
+                    throw LauncherError("A writable game directory needs an isolated app profile.")
+                }
+                original = try Self.linkedBundle(app: app, temporary: temporary)
+                guestExecutable = original.appending(path: "Contents/MacOS/\(profile.executable)")
+            } else {
+                original = conditionZero
+                    ? ConditionZeroProfile.install(for: app).appending(path: profile.executable)
+                    : app
+            }
             let libraryDirectories = conditionZero ? [] : bundledLibraries + gameLibraries
             let libraries = libraryDirectories.flatMap { ["-L", $0.path] }
             process.arguments = ["-v"] + libraries + [original.path] + GameProfileCatalog.mac32GuestArguments(
@@ -221,6 +231,7 @@ struct PreparedGame: Sendable {
             !$0.key.hasPrefix("MAC32_") && !$0.key.hasPrefix("LP32_")
         }
         environment.merge(profile.environment, uniquingKeysWith: { _, profile in profile })
+        if let guestExecutable { environment["MAC32_EXE_AS"] = guestExecutable.path }
         for setting in settings {
             environment.merge(setting.environment, uniquingKeysWith: { _, selected in selected })
         }
@@ -300,6 +311,26 @@ struct PreparedGame: Sendable {
         return process
     }
 
+    // Keep Contents itself local: resolving Contents/.. through a single
+    // symlink would send configuration writes back to the installation.
+    static func linkedBundle(app: URL, temporary: URL) throws -> URL {
+        let files = FileManager.default
+        let bundle = temporary.appending(path: app.lastPathComponent, directoryHint: .isDirectory)
+        let source = app.appending(path: "Contents", directoryHint: .isDirectory)
+        let contents = bundle.appending(path: "Contents", directoryHint: .isDirectory)
+        let attributes: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+        // A prepared launch has its own new session. Refuse any pre-existing
+        // temporary directory (including links left by a previous process).
+        try files.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: attributes)
+        try files.createDirectory(at: bundle, withIntermediateDirectories: false, attributes: attributes)
+        try files.createDirectory(at: contents, withIntermediateDirectories: false, attributes: attributes)
+        for item in try files.contentsOfDirectory(at: source, includingPropertiesForKeys: nil) {
+            try files.createSymbolicLink(at: contents.appending(path: item.lastPathComponent),
+                                         withDestinationURL: item)
+        }
+        return bundle
+    }
+
     private func isolateSaves(
         for process: Process, environment: inout [String: String], profilesDirectory: URL?, temporary: URL
     ) throws -> FileHandle {
@@ -368,7 +399,8 @@ struct PreparedGame: Sendable {
             GameProfileCatalog.thomasWasAlone, BabaIsYouProfile.steam, BlasphemousProfile.steam,
             BotaniculaProfile.steam, ChildrenOfMortaProfile.steam, DeusExHRProfile.steam,
         ].contains(profile)
-        let relaunch = isolatedRelaunch ? #"(deny process-exec (literal "/usr/bin/open"))"# : ""
+        let relaunch = isolatedRelaunch || profile.needsWritableBundleRoot
+            ? #"(deny process-exec (literal "/usr/bin/open"))"# : ""
         let preferences = profile.usesHelperPreferences ? "" :
             #"(deny mach-lookup (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon"))"#
         let originalSettings = profile == DeusExHRProfile.steam
