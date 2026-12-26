@@ -140,6 +140,9 @@ struct PreparedGame: Sendable {
         info["CFBundleName"] = profile.name
         info["CFBundleDisplayName"] = profile.name
         info["LSSupportsGameMode"] = true
+        if GameProfileCatalog.highResolutionSurface(for: profile, optionIDs: optionIDs) {
+            info["NSHighResolutionCapable"] = true
+        }
         if GameProfileCatalog.readOnlyDataImage(for: profile, app: identity.app) != nil {
             info["NSRemovableVolumesUsageDescription"] = "Read the original game data from the mounted disk image."
         }
