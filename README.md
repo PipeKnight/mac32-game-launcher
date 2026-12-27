@@ -2,7 +2,7 @@
 
 A native Apple silicon launcher for legacy Mac games. It runs original 32-bit game code, supports selected replacement engines and offers display and save fixes for games that already run under Rosetta.
 
-**[Download Preview 47 for Apple silicon](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.2.16)** · [DMG](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.16/Mac32-Game-Launcher-Preview-47.dmg) · [ZIP](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.16/Mac32-Game-Launcher-Preview-47.zip) · [SHA-256](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.16/SHA256SUMS)
+**[Download Preview 48 for Apple silicon](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.2.17)** · [DMG](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.17/Mac32-Game-Launcher-Preview-48.dmg) · [ZIP](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.17/Mac32-Game-Launcher-Preview-48.zip) · [SHA-256](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.17/SHA256SUMS)
 
 Requires macOS 15 or later and Rosetta. Open the DMG and drag the app to Applications, or extract the ZIP. Both contain the same ad-hoc signed, unnotarized app. Games are not included.
 
@@ -16,7 +16,7 @@ Requires macOS 15 or later and Rosetta. Open the DMG and drag the app to Applica
 
 ## Supported Games
 
-Preview 47 (v0.2.16) lists **36 Mac editions** tested on Apple M4, macOS 15.7.7. Of these, 30 need compatibility fixes. The six marked **Optional** are listed for specific display or storage improvements even when the game runs directly. Steam numbers are **App ID / build ID**.
+Preview 48 (v0.2.17) lists **36 Mac editions** tested on Apple M4, macOS 15.7.7. Of these, 30 need compatibility fixes. The six marked **Optional** are listed for specific display or storage improvements even when the game runs directly. Steam numbers are **App ID / build ID**.
 
 | Game | Status |
 | --- | --- |
@@ -89,6 +89,7 @@ resolution and aspect ratio. Borderlands keeps its original startup settings.
 - **GRID 2:** **Apply recommended settings** sets fullscreen `1512 × 982`, Low quality and 2× MSAA on the tested Retina desktop. It requires GRID 2 to have created its preferences. The launcher backs up `Preferences Data` as `grid2-preferences.before.xml` beside the session log. To undo the preset, close the game and restore that backup to `~/Library/Application Support/Feral Interactive/Grid 2/Preferences Data`.
 - GRID 2’s separate Cloth and Water switch disables tessellation in an existing graphics XML without changing its resolution or AA. It backs up the XML as `hardware_settings_config.before.xml`; restore it to `HardwareSettings/hardware_settings_config.xml` inside the GRID 2 settings directory. Both switches start off. You can also set Cloth and Water to **Low** in-game.
 - **Genital Jousting:** use Left and Right to navigate, then hold Down to select. **Run in a window** applies to the isolated local options. Story Mode was tested with the keyboard. Online multiplayer and controllers remain unverified.
+- **Pikuniku:** starting with Preview 48, **Run in a window** requests 1280 × 720 to leave room for the title bar on a 1512 × 982 desktop. Clear the checkbox to return to fullscreen. Both modes use the same local checkpoints.
 - **Borderlands and the other Unity games:** use the original graphics controls. The game card lists tested settings for each edition.
 
 After Play, **Session Report…** shows the edition, launcher and OS versions, runtime, selected options and exit result. Copy these details into a bug report. **Show Logs** opens the local logs under `~/Library/Logs/Mac32 Game Launcher/`. The raw `session.log` can include personal information and is excluded from the report.
@@ -117,7 +118,7 @@ The signed helper runs 40 i386 tests during a normal build. They include direct 
 
 Run `bash tests/check-archive.sh "/path/to/Mac32 Game Launcher.app"` to check a local ZIP round trip, including the extracted app’s signature, runtime digests, notices and build paths.
 
-The [Preview 47 runtime source archive](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.16/Mac32-Preview-47-Runtime-Source.tar.gz) contains all three modified mac32 programs under GPL-3.0-or-later, with the patches already applied, the Source entry point, LLVM library sources, third-party notices and a standalone build script. Extract to a path without spaces and run `bash build.sh` in the extracted directory. Building these components does not require the private game profiles. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
+The [Preview 48 runtime source archive](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.17/Mac32-Preview-48-Runtime-Source.tar.gz) contains all three modified mac32 programs under GPL-3.0-or-later, with the patches already applied, the Source entry point, LLVM library sources, third-party notices and a standalone build script. Extract to a path without spaces and run `bash build.sh` in the extracted directory. Building these components does not require the private game profiles. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
 
 The Intel helper allows dynamic loading of Valve's signed Steam client library from the user's installation. mac32 checks its Valve code-signing requirement before loading it. The native launcher keeps standard library validation.
 
