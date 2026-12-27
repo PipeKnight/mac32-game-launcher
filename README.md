@@ -2,7 +2,7 @@
 
 A native Apple silicon launcher for legacy Mac games. It runs original 32-bit game code, supports selected replacement engines and offers display and save fixes for games that already run under Rosetta.
 
-**[Download Preview 46 for Apple silicon](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.2.15)** · [DMG](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.15/Mac32-Game-Launcher-Preview-46.dmg) · [ZIP](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.15/Mac32-Game-Launcher-Preview-46.zip) · [SHA-256](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.15/SHA256SUMS)
+**[Download Preview 47 for Apple silicon](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.2.16)** · [DMG](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.16/Mac32-Game-Launcher-Preview-47.dmg) · [ZIP](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.16/Mac32-Game-Launcher-Preview-47.zip) · [SHA-256](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.16/SHA256SUMS)
 
 Requires macOS 15 or later and Rosetta. Open the DMG and drag the app to Applications, or extract the ZIP. Both contain the same ad-hoc signed, unnotarized app. Games are not included.
 
@@ -16,7 +16,7 @@ Requires macOS 15 or later and Rosetta. Open the DMG and drag the app to Applica
 
 ## Supported Games
 
-Preview 46 (v0.2.15) lists **36 Mac editions** tested on Apple M4, macOS 15.7.7. Of these, 30 need compatibility fixes. The six marked **Optional** are listed for specific display or storage improvements even when the game runs directly. Steam numbers are **App ID / build ID**.
+Preview 47 (v0.2.16) lists **36 Mac editions** tested on Apple M4, macOS 15.7.7. Of these, 30 need compatibility fixes. The six marked **Optional** are listed for specific display or storage improvements even when the game runs directly. Steam numbers are **App ID / build ID**.
 
 | Game | Status |
 | --- | --- |
@@ -77,8 +77,9 @@ resolution is unavailable. Use the original graphics controls to change
 resolution and aspect ratio. Borderlands keeps its original startup settings.
 
 - **Both Amnesia games:** **Skip startup videos** goes straight to Profiles, bypassing the welcome and brightness screens. Adjust gamma in Options. With the box unchecked in **A Machine for Pigs**, wait for the brightness screen before pressing Return on first launch. Rapid presses during the intro caused a crash in one test.
+- **Counter-Strike: Condition Zero:** Preview 47 fixes a startup error on the second **Play**. Keep your existing launcher profile. It contains your local campaign and settings.
 - **Deus Ex: Human Revolution – Director’s Cut:** **Show frame rate** displays FPS and frame time in a small panel at the top left. It averages the last second of OpenGL presents. The launcher disables Feral’s built-in counter in the isolated profile, including when you upgrade. **Optimize nested OpenGL locks (experimental)** and **Cache shared fragment shader constants (experimental)** can improve frame rates in the opening office on M4. The second option lets the game skip repeated shader updates. You can try either option or both. Both start unchecked. If you see rendering issues or freezes, clear the options and launch the game again. Do this before reverting to an older launcher, too: the cache setting stays in the local profile until the next launch. Saves are local to the launcher profile. The launcher disables postprocessing and antialiasing and restores colour after the opening movie on M4.
-- **DiRT 3 Complete Edition:** **Skip startup videos** starts checked. The game defaults to fullscreen; **Run in a window** and **Enable Adaptive Triggers** are optional. Preview 46 keeps the bottom of the fullscreen window visible on Mac displays with a camera notch.
+- **DiRT 3 Complete Edition:** **Skip startup videos** starts checked. The game defaults to fullscreen; **Run in a window** and **Enable Adaptive Triggers** are optional. The bottom of the fullscreen window stays visible on Mac displays with a camera notch.
   - Leave **Use separate local saves (no Steam Cloud)** unchecked to keep using your existing Steam profile. Check it to start a separate profile with its own progress and settings. Steam must still be running. The launcher keeps these saves in `~/Library/Application Support/Mac32 Game Launcher/Profiles/321040/Saves`. Clear the checkbox to switch back. Progress stays in each profile.
   - On a `1512 × 982` desktop, **Apply recommended settings** requests that resolution with mostly Low detail, **Distant Vehicles = Medium** for cockpit steering-wheel animation, and MSAA off. It applies to the selected profile. If preferences already exist and change, the launcher saves `dirt3-preferences.before.xml` beside the session log. Quit the game before restoring that file as `Library/Application Support/Feral Interactive/DiRT 3 Complete Edition/Preferences Data` under your home folder or, for separate saves, under `~/Library/Application Support/Mac32 Game Launcher/Profiles/321040/Home`.
 - **DiRT Showdown:** **Apply recommended settings** starts unchecked. It is available on Apple M4 with a `1512 × 982` desktop at 120 Hz. Check it for `3024 × 1964` fullscreen with Ultra Low detail. This turns off shadows, particles, spectators and ground cover, and reduces detail on trees and objects. Windowed mode uses `1024 × 768` and keeps those effects. Both modes turn off MSAA. If startup stalls on a black screen, quit and relaunch. Three of 55 fullscreen tests stalled; each reached the race on retry.
@@ -116,7 +117,7 @@ The signed helper runs 40 i386 tests during a normal build. They include direct 
 
 Run `bash tests/check-archive.sh "/path/to/Mac32 Game Launcher.app"` to check a local ZIP round trip, including the extracted app’s signature, runtime digests, notices and build paths.
 
-The [Preview 46 runtime source archive](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.15/Mac32-Preview-46-Runtime-Source.tar.gz) contains all three modified mac32 programs under GPL-3.0-or-later, with the patches already applied, the Source entry point, LLVM library sources, third-party notices and a standalone build script. Extract to a path without spaces and run `bash build.sh` in the extracted directory. Building these components does not require the private game profiles. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
+The [Preview 47 runtime source archive](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.16/Mac32-Preview-47-Runtime-Source.tar.gz) contains all three modified mac32 programs under GPL-3.0-or-later, with the patches already applied, the Source entry point, LLVM library sources, third-party notices and a standalone build script. Extract to a path without spaces and run `bash build.sh` in the extracted directory. Building these components does not require the private game profiles. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
 
 The Intel helper allows dynamic loading of Valve's signed Steam client library from the user's installation. mac32 checks its Valve code-signing requirement before loading it. The native launcher keeps standard library validation.
 
