@@ -468,10 +468,12 @@ struct PreparedGame: Sendable {
         let isolatedRelaunch = [
             PixelHeroesProfile.steam, ConditionZeroProfile.steam, SourceProfile.steam, TitanSoulsProfile.steam,
             ASAMUProfile.steam, PikunikuProfile.steam, GreatPerhapsProfile.steam, BlackBookProfile.steam,
-            GameProfileCatalog.thomasWasAlone, BabaIsYouProfile.steam, BlasphemousProfile.steam,
+            BabaIsYouProfile.steam, BlasphemousProfile.steam,
             BotaniculaProfile.steam, ChildrenOfMortaProfile.steam, DeusExHRProfile.steam, FranBowProfile.steam,
         ].contains(profile)
-        let relaunch = isolatedRelaunch || profile.needsWritableBundleRoot
+        // Keep Steam games that persist Unity preferences in the helper inside that domain.
+        let helperPreferences = profile.isolatedSteamSaves && profile.usesHelperPreferences
+        let relaunch = isolatedRelaunch || profile.needsWritableBundleRoot || helperPreferences
             ? #"(deny process-exec (literal "/usr/bin/open"))"# : ""
         let preferences = profile.usesHelperPreferences ? "" :
             #"(deny mach-lookup (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon"))"#
