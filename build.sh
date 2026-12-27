@@ -130,7 +130,8 @@ for tree in "$runtime" "$nested"; do
             git -C "$profile_source" show "$profile_revision:patches/$patch" | git -C "$tree" apply --whitespace=error -
         done < "$scratch/tests/$series"
     done
-    for patch in mac32-unity-fullscreen-action.patch mac32-caster-desktop.patch; do
+    for patch in mac32-unity-fullscreen-action.patch mac32-caster-desktop.patch \
+                 mac32-dirt3-fullscreen.patch mac32-dirt3-local-saves.patch; do
         git -C "$profile_source" show "$profile_revision:patches/$patch" |
             git -C "$tree" apply --whitespace=error -
     done

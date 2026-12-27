@@ -197,10 +197,11 @@ struct PreparedGame: Sendable {
     }
 
     func start(
-        settings: [GameSetting] = [],
+        settings selected: [GameSetting] = [],
         profilesDirectory: URL? = nil,
         terminated: @escaping @Sendable (String) -> Void
     ) throws -> Process {
+        let (profile, settings) = try GameProfileCatalog.launchConfiguration(for: self.profile, app: app, settings: selected)
         let output = try FileHandle(forWritingTo: log)
         defer { try? output.close() }
         try output.seekToEnd()
@@ -284,8 +285,11 @@ struct PreparedGame: Sendable {
         environment["SteamGameId"] = profile.steamID
         let image = GameProfileCatalog.readOnlyDataImage(for: profile, app: app)
         let saveLock = try profile.isolatedSteamSaves || profile.isolatedOfflineSaves || image != nil
-            ? isolateSaves(for: process, environment: &environment, profilesDirectory: profilesDirectory, temporary: temporary)
+            ? isolateSaves(for: process, profile: profile, environment: &environment,
+                           profilesDirectory: profilesDirectory, temporary: temporary)
             : nil
+        // A failed launch has no termination callback to release the captured lock.
+        defer { if !started { try? saveLock?.close() } }
         let dataVolume = try image.map { try ReadOnlyGameData.mount($0, in: backupDirectory, log: output) }
         process.standardOutput = output
         process.standardError = output
@@ -383,10 +387,12 @@ struct PreparedGame: Sendable {
     }
 
     private func isolateSaves(
-        for process: Process, environment: inout [String: String], profilesDirectory: URL?, temporary: URL
+        for process: Process, profile: GameProfile, environment: inout [String: String], profilesDirectory: URL?, temporary: URL
     ) throws -> FileHandle {
         let files = FileManager.default
-        let userHome = files.homeDirectoryForCurrentUser
+        let localDirt = profile.isolatedSteamSaves && profile.displayPolicy == .dirt3
+        // Keep the login account's Steam client and protected directories even in an alternate launcher home.
+        let userHome = localDirt ? URL(fileURLWithPath: try Self.accountHome()) : files.homeDirectoryForCurrentUser
         var root = profile.localProfileDirectory(in: profilesDirectory)
         // Foundation can spell the Darwin temporary home as /var/... even
         // when CFFIXED_USER_HOME was canonical. Resolve just that system alias.
@@ -401,27 +407,30 @@ struct PreparedGame: Sendable {
         let steam = home.appending(path: "Library/Application Support/Steam", directoryHint: .isDirectory)
         let requiredDirectories = [temporary, home.appending(path: "Library/Preferences")]
         let steamDirectories = profile.isolatedSteamSaves ? [saves, steam] : []
-        if profile.privateSocketName != nil {
+        if profile.privateSocketName != nil || localDirt {
             // Refuse existing redirects before creating any directories in the persistent profile.
             var ancestor = root
             var entry = stat()
             while lstat(ancestor.path, &entry) != 0 {
                 guard errno == ENOENT, ancestor.path != "/" else {
-                    throw LauncherError("Couldn’t inspect the offline game’s profile directory.")
+                    throw LauncherError("Couldn’t inspect the local profile directory.")
                 }
                 ancestor.deleteLastPathComponent()
             }
             guard entry.st_mode & S_IFMT == S_IFDIR, try Self.canonical(ancestor) == ancestor.path else {
-                throw LauncherError("The offline game’s profile directory contains a link.")
+                throw LauncherError("The local profile directory contains a link.")
             }
-            for path in [root, home, home.appending(path: "Library"), home.appending(path: "Library/Preferences")] {
+            let paths = [root, home, home.appending(path: "Library"), home.appending(path: "Library/Preferences")]
+            let extra = localDirt ? [saves, steam.deletingLastPathComponent(), steam, home.appending(path: "local")] : []
+            for path in paths + extra {
                 var info = stat()
                 if lstat(path.path, &info) == 0 {
                     guard info.st_mode & S_IFMT == S_IFDIR, info.st_uid == geteuid(),
-                          try Self.canonical(path) == path.path else {
-                        throw LauncherError("The offline game’s profile must be a local directory without links.")
+                          try Self.canonical(path) == path.path,
+                          !localDirt || ![root, home, saves].contains(path) || info.st_mode & 0o777 == 0o700 else {
+                        throw LauncherError("The profile must be a private local directory without links.")
                     }
-                } else if errno != ENOENT { throw LauncherError("Couldn’t inspect the offline game’s profile.") }
+                } else if errno != ENOENT { throw LauncherError("Couldn’t inspect the local profile.") }
             }
         }
         for directory in requiredDirectories + steamDirectories {
@@ -492,13 +501,13 @@ struct PreparedGame: Sendable {
         ].contains(profile)
         // Keep Steam games that persist Unity preferences in the helper inside that domain.
         let helperPreferences = profile.isolatedSteamSaves && profile.usesHelperPreferences
-        let relaunch = isolatedRelaunch || profile.needsWritableBundleRoot || helperPreferences
+        let relaunch = isolatedRelaunch || profile.needsWritableBundleRoot || helperPreferences || localDirt
             ? #"(deny process-exec (literal "/usr/bin/open"))"# : ""
         let preferences = profile.usesHelperPreferences ? "" :
             #"(deny mach-lookup (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon"))"#
         let support = userHome.appending(path: "Library/Application Support")
         let original: URL?
-        if profile == DeusExHRProfile.steam {
+        if profile == DeusExHRProfile.steam || localDirt {
             original = support.appending(path: "Feral Interactive")
         } else if profile == FranBowProfile.steam {
             original = support.appending(path: profile.bundleID)

@@ -770,9 +770,9 @@ enum Smoke {
 
         let options = Dirt3Profile.settings(screenSize: size, settingsDirectory: directory)
         let offered = GameProfileCatalog.settings(for: profile, screenSize: size)
-        try expect(([GameSetting.windowed] + options).map(\.label) == offered.map(\.label) &&
+        try expect(([GameSetting.windowed] + options + [Dirt3Profile.localSaves]).map(\.label) == offered.map(\.label) &&
                    offered.filter(\.selectedByDefault).map(\.id) == ["skip-videos"],
-                   "catalog supplies the four DiRT 3 controls with only video skip initially checked")
+                   "catalog supplies the DiRT 3 controls with only video skip initially checked")
         let wrongSize = Dirt3Profile.settings(screenSize: CGSize(width: 1280, height: 720), settingsDirectory: directory)
         try expect(wrongSize.first(where: { $0.id == "recommended" })?.unavailableReason != nil,
                    "the Retina preset is disabled at a different desktop size")
