@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct GameSetting: Identifiable {
@@ -57,6 +58,26 @@ struct PreparedGame: Sendable {
     let log: URL
     var rosettaAdapter: URL? = nil
     var bundledGuest: URL? = nil
+
+    // cfprefsd can use the login account even when the launcher has a separate
+    // home. Keep the helper's domain stable across launches of that same home.
+    static func signedHelperID(for profile: GameProfile, freshPreferences: Bool = false) throws -> String {
+        if freshPreferences || profile.freshHelper {
+            return "\(profile.helperID).test\(UUID().uuidString)"
+        }
+        guard profile.usesHelperPreferences,
+              let override = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] else {
+            return profile.helperID
+        }
+        let home = try canonical(FileManager.default.homeDirectoryForCurrentUser)
+        guard override.hasPrefix("/"), home != "/",
+              try canonical(URL(fileURLWithPath: override)) == home else {
+            throw LauncherError("Couldn’t verify the alternate launcher home for game preferences.")
+        }
+        if try home == accountHome() { return profile.helperID }
+        let suffix = SHA256.hash(data: Data(home.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+        return "\(profile.helperID).home\(suffix)"
+    }
 
     static func prepare(
         _ selection: GameIdentity, profile: GameProfile, runtime: URL, entitlements: URL, logs: URL,
@@ -134,9 +155,7 @@ struct PreparedGame: Sendable {
                 as? [String: Any] else {
             throw LauncherError("The bundled mac32 helper has an invalid Info.plist.")
         }
-        info["CFBundleIdentifier"] = (freshPreferences || profile.freshHelper)
-            ? "\(profile.helperID).test\(UUID().uuidString)"
-            : profile.helperID
+        info["CFBundleIdentifier"] = try signedHelperID(for: profile, freshPreferences: freshPreferences)
         info["CFBundleName"] = profile.name
         info["CFBundleDisplayName"] = profile.name
         info["LSSupportsGameMode"] = true
@@ -372,7 +391,7 @@ struct PreparedGame: Sendable {
         // Foundation can spell the Darwin temporary home as /var/... even
         // when CFFIXED_USER_HOME was canonical. Resolve just that system alias.
         if profile.privateSocketName != nil, profilesDirectory == nil, userHome.path.hasPrefix("/var/") {
-            guard try canonical(userHome) == "/private" + userHome.path else {
+            guard try Self.canonical(userHome) == "/private" + userHome.path else {
                 throw LauncherError("The offline game’s home contains an unexpected link.")
             }
             root = URL(fileURLWithPath: "/private" + root.path, isDirectory: true)
@@ -392,14 +411,14 @@ struct PreparedGame: Sendable {
                 }
                 ancestor.deleteLastPathComponent()
             }
-            guard entry.st_mode & S_IFMT == S_IFDIR, try canonical(ancestor) == ancestor.path else {
+            guard entry.st_mode & S_IFMT == S_IFDIR, try Self.canonical(ancestor) == ancestor.path else {
                 throw LauncherError("The offline game’s profile directory contains a link.")
             }
             for path in [root, home, home.appending(path: "Library"), home.appending(path: "Library/Preferences")] {
                 var info = stat()
                 if lstat(path.path, &info) == 0 {
                     guard info.st_mode & S_IFMT == S_IFDIR, info.st_uid == geteuid(),
-                          try canonical(path) == path.path else {
+                          try Self.canonical(path) == path.path else {
                         throw LauncherError("The offline game’s profile must be a local directory without links.")
                     }
                 } else if errno != ENOENT { throw LauncherError("Couldn’t inspect the offline game’s profile.") }
@@ -539,10 +558,23 @@ struct PreparedGame: Sendable {
 
     // URL.resolvingSymlinksInPath can shorten /private/var back to /var.
     // Use the same spelling as the Darwin socket and sandbox APIs.
-    private func canonical(_ url: URL) throws -> String {
-        guard let p = realpath(url.path, nil) else { throw LauncherError("Couldn’t resolve an offline game path.") }
+    private static func canonical(_ url: URL) throws -> String {
+        guard let p = realpath(url.path, nil) else { throw LauncherError("Couldn’t resolve a game path.") }
         defer { free(p) }
         return String(cString: p)
+    }
+
+    private static func accountHome() throws -> String {
+        var entry = passwd()
+        var result: UnsafeMutablePointer<passwd>?
+        var buffer = [CChar](repeating: 0, count: max(16_384, sysconf(_SC_GETPW_R_SIZE_MAX)))
+        return try buffer.withUnsafeMutableBufferPointer { bytes -> String in
+            guard getpwuid_r(geteuid(), &entry, bytes.baseAddress, bytes.count, &result) == 0,
+                  result != nil, let directory = entry.pw_dir, directory.pointee == 47 else {
+                throw LauncherError("Couldn’t resolve the account home directory.")
+            }
+            return try canonical(URL(fileURLWithPath: String(cString: directory)))
+        }
     }
 
     private func isolateOfflineGuest(_ process: Process, home: URL, temporary: URL,
@@ -552,22 +584,13 @@ struct PreparedGame: Sendable {
         }
         // Foundation can follow CFFIXED_USER_HOME. Protect the login home too,
         // independently of the environment inherited by the launcher.
-        let user = try canonical(FileManager.default.homeDirectoryForCurrentUser)
-        var entry = passwd()
-        var result: UnsafeMutablePointer<passwd>?
-        var buffer = [CChar](repeating: 0, count: max(16_384, sysconf(_SC_GETPW_R_SIZE_MAX)))
-        let account = try buffer.withUnsafeMutableBufferPointer { bytes -> String in
-            guard getpwuid_r(geteuid(), &entry, bytes.baseAddress, bytes.count, &result) == 0,
-                  result != nil, let directory = entry.pw_dir, directory.pointee == 47 else {
-                throw LauncherError("Couldn’t resolve the account home directory.")
-            }
-            return try canonical(URL(fileURLWithPath: String(cString: directory)))
-        }
-        let local = try canonical(home)
-        let tmp = try canonical(temporary)
-        let game = try canonical(app)
-        let runtime = try canonical(command.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent())
-        let executable = try canonical(command)
+        let user = try Self.canonical(FileManager.default.homeDirectoryForCurrentUser)
+        let account = try Self.accountHome()
+        let local = try Self.canonical(home)
+        let tmp = try Self.canonical(temporary)
+        let game = try Self.canonical(app)
+        let runtime = try Self.canonical(command.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent())
+        let executable = try Self.canonical(command)
         guard user != "/", account != "/", runtime != "/", game != "/",
               local == home.path, tmp == temporary.path, executable.hasPrefix(runtime + "/"),
               local != user, !user.hasPrefix(local + "/"), local != account, !account.hasPrefix(local + "/"),
