@@ -130,6 +130,10 @@ for tree in "$runtime" "$nested"; do
             git -C "$profile_source" show "$profile_revision:patches/$patch" | git -C "$tree" apply --whitespace=error -
         done < "$scratch/tests/$series"
     done
+    for patch in mac32-unity-fullscreen-action.patch mac32-caster-desktop.patch; do
+        git -C "$profile_source" show "$profile_revision:patches/$patch" |
+            git -C "$tree" apply --whitespace=error -
+    done
     make -C "$tree" -j"$jobs" CC="/usr/bin/clang -isysroot \"$sdk\"" mac32
     make -C "$tree" -j"$jobs" app
     "$tree/bin/mac32" selftest

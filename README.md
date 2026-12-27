@@ -2,7 +2,7 @@
 
 A native Apple silicon launcher for legacy Mac games. It runs original 32-bit game code, supports selected replacement engines and offers display and save fixes for games that already run under Rosetta.
 
-**[Download Preview 44 for Apple silicon](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.2.13)** · [DMG](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.13/Mac32-Game-Launcher-Preview-44.dmg) · [ZIP](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.13/Mac32-Game-Launcher-Preview-44.zip) · [SHA-256](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.13/SHA256SUMS)
+**[Download Preview 45 for Apple silicon](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.2.14)** · [DMG](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.14/Mac32-Game-Launcher-Preview-45.dmg) · [ZIP](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.14/Mac32-Game-Launcher-Preview-45.zip) · [SHA-256](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.14/SHA256SUMS)
 
 Requires macOS 15 or later and Rosetta. Open the DMG and drag the app to Applications, or extract the ZIP. Both contain the same ad-hoc signed, unnotarized app. Games are not included.
 
@@ -16,7 +16,7 @@ Requires macOS 15 or later and Rosetta. Open the DMG and drag the app to Applica
 
 ## Supported Games
 
-Preview 44 (v0.2.13) lists **36 Mac editions** tested on Apple M4, macOS 15.7.7. Of these, 30 need compatibility fixes. The six marked **Optional** are listed for specific display or storage improvements even when the game runs directly. Steam numbers are **App ID / build ID**.
+Preview 45 (v0.2.14) lists **36 Mac editions** tested on Apple M4, macOS 15.7.7. Of these, 30 need compatibility fixes. The six marked **Optional** are listed for specific display or storage improvements even when the game runs directly. Steam numbers are **App ID / build ID**.
 
 | Game | Status |
 | --- | --- |
@@ -27,7 +27,7 @@ Preview 44 (v0.2.13) lists **36 Mac editions** tested on Apple M4, macOS 15.7.7.
 | Besiege<br>Steam `346010` / `25434581` · `v1.91-25490` | Optional · Keeps machines and settings outside the game app. |
 | Blasphemous<br>Steam `774361` / `20206233` · Mac `4.0.67 - DLC3 (0)` | Optional · Loads DLC without creating a folder inside the game app. |
 | Borderlands: The Pre-Sequel<br>Steam `261640` / `9212029` · Mac `1.0.7 (133511)` | Launches; Save and Quit and Continue work. |
-| Caster<br>Steam `29800` / `52238` · Mac `1.3.2` | Launches; pilot profiles save and load. |
+| Caster<br>Steam `29800` / `52238` · Mac `1.3.2` | Opens fullscreen or in a window. Restores the menu after interrupted startup. Pilot profiles save and load. |
 | Children of Morta<br>Steam `330020` / `8334433` · Mac `1.0 (0)` | Optional · Applies the selected display mode without changing saved settings. |
 | Colin McRae Rally<br>Steam `287340` / `294142` · Unity `4.3.4f1` | Saving and loading work; Play retest pending. |
 | Counter-Strike 1.6<br>Steam `10` / `12934623` | Offline play with a separate native engine. |
@@ -40,7 +40,7 @@ Preview 44 (v0.2.13) lists **36 Mac editions** tested on Apple M4, macOS 15.7.7.
 | Genital Jousting<br>Steam `469820` / `4058690` · Unity `5.5.1f1` | Story Mode saves locally and Continue restores the scene. |
 | GRID (boxed DVD edition)<br>Mac `1.0 (32756)` · Feral type `0` | Launches offline; profiles save and load. |
 | GRID (standalone, extracted data)<br>Mac `1.0 (32756)` | Launches; race records save and load. |
-| GRID 2<br>Steam `44350` / `386216` · Mac `1.0 (60249.16319)` | Launches fullscreen; profiles save and load. |
+| GRID 2<br>Steam `44350` / `386216` · Mac `1.0 (60249.16319)` | Opens fullscreen or in a window. Profiles save and load. |
 | Half-Life<br>Steam `70` / `15961492` | Offline play and quicksaves with a separate native engine. |
 | Kingdom: Classic<br>Steam `368230` / `1062187` · Unity `5.3.4f1` | Launches; saves on quit and resumes. |
 | LEGO Batman 3: Beyond Gotham<br>Steam `313690` / `18924960` · Mac `1.0.3 (86106.17767.3)` | Windowed launch; saving and loading work. |
@@ -52,10 +52,10 @@ Preview 44 (v0.2.13) lists **36 Mac editions** tested on Apple M4, macOS 15.7.7.
 | Sid Meier’s Civilization IV<br>Steam `34440` / `494450` · Mac `1.74` | Launches; autosaves can be loaded. |
 | The Binding of Isaac<br>Steam `113200` / `624794` · Mac `1.0.0.0` | Eternal Edition v1.666 launches fullscreen or in a window. Stats persist between launches. |
 | The Great Perhaps<br>Steam `1016930` / `4085964` · `1.32.14` | Restores missing menu controls and fixes quitting. |
-| The Mooseman<br>Steam `574310` / `7101059` · Mac `1.0` | Launches; saves and loads progress locally. |
-| Thomas Was Alone<br>Steam `220780` / `309510` · Unity `4.3.1f1` | Launches; saves and resumes level progress. |
+| The Mooseman<br>Steam `574310` / `7101059` · Mac `1.0` | The graphics dialog follows **Run in a window**. Saves and loads progress locally. |
+| Thomas Was Alone<br>Steam `220780` / `309510` · Unity `4.3.1f1` | Opens fullscreen or in an 800 × 400 window. Saves and resumes level progress. |
 | Titan Souls<br>Steam `297130` / `587886` · Mac `1.0` | Optional · Fixes the fullscreen offset without changing desktop resolution. |
-| Windward<br>Steam `326410` / `1897873` · Unity `4.7.0f1` | Launches; solo campaigns save and load. |
+| Windward<br>Steam `326410` / `1897873` · Unity `4.7.0f1` | Opens in the selected display mode. Solo campaigns save and load. |
 
 **Counter-Strike: Source:** Start Steam and select the game under **Installed Steam Games…** or choose `cstrike/gameinfo.txt`. Use **Create Server** for a local game. Online servers are disabled. The launcher includes a small replacement entry point that loads the installed Mac libraries and shaders. No separate Half-Life 2 installation is needed.
 
@@ -64,6 +64,8 @@ Preview 44 (v0.2.13) lists **36 Mac editions** tested on Apple M4, macOS 15.7.7.
 **Half-Life and Counter-Strike 1.6:** Steam supplies the same 32-bit `hl_osx` for both. Use **Installed Steam Games…** to select the game. These offline profiles require a separate arm64 Xash3D engine and matching game libraries under `~/Library/Application Support/Mac32 Game Launcher/Compatibility/GoldSrc/70/` or `10/`, respectively. Those components are not included in the DMG or ZIP.
 
 **The Binding of Isaac:** Choose `Steam 113200 · Isaac.app` under **Installed Steam Games…**. The launcher runs the bundled Flash player offline and keeps progress in `Profiles/113200/Home` under its Application Support folder. Fullscreen scales the 800 × 592 picture with black bars as needed. Check **Run in a window** to keep the original size. The launcher stops if the player’s settings path exceeds 255 bytes to avoid a possible crash.
+
+**Thomas Was Alone:** If the game opens behind the launcher with a black window, click the game window to continue. Use the arrow keys to highlight **Exit**, then press Space.
 
 ### Recommended settings and logs
 
@@ -112,7 +114,7 @@ The signed helper runs 40 i386 tests during a normal build. They include direct 
 
 Run `bash tests/check-archive.sh "/path/to/Mac32 Game Launcher.app"` to check a local ZIP round trip, including the extracted app’s signature, runtime digests, notices and build paths.
 
-The [Preview 44 runtime source archive](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.13/Mac32-Preview-44-Runtime-Source.tar.gz) contains all three modified mac32 programs under GPL-3.0-or-later, with the patches already applied, the Source entry point, LLVM library sources, third-party notices and a standalone build script. Extract to a path without spaces and run `bash build.sh` in the extracted directory. Building these components does not require the private game profiles. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
+The [Preview 45 runtime source archive](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.14/Mac32-Preview-45-Runtime-Source.tar.gz) contains all three modified mac32 programs under GPL-3.0-or-later, with the patches already applied, the Source entry point, LLVM library sources, third-party notices and a standalone build script. Extract to a path without spaces and run `bash build.sh` in the extracted directory. Building these components does not require the private game profiles. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
 
 The Intel helper allows dynamic loading of Valve's signed Steam client library from the user's installation. mac32 checks its Valve code-signing requirement before loading it. The native launcher keeps standard library validation.
 
