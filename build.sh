@@ -21,7 +21,7 @@ if ! git -C "$profile_source" cat-file -e "$profile_revision^{commit}" 2>/dev/nu
 fi
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/mac32-game-launcher.XXXXXX")"
 git -C "$profile_source" archive "$profile_revision" profiles tests/thread_lifetime_i386.c \
-    tests/guest_thread_state_i386.c tests/pthread_attr_setstack_i386.c tests/css-shader-series \
+    tests/guest_thread_state_i386.c tests/pthread_attr_setstack_i386.c tests/css-shader-series tests/fran-runtime-series \
     tests/source_entry_i386.c tests/css_server_i386.c tests/css_forward_i386.s tests/css_caption_i386.c \
     tools/build-source-entry.sh | tar -xf - -C "$scratch"
 profiles=("$scratch/profiles/"*.swift)
@@ -124,6 +124,9 @@ cp -R "$runtime" "$nested"
 git -C "$nested" apply "$scratch/profiles/RuntimePatches/mac32-nested-cgl.patch"
 git -C "$nested" apply "$scratch/profiles/RuntimePatches/mac32-frame-panel.patch"
 for tree in "$runtime" "$nested"; do
+    while IFS= read -r patch; do
+        git -C "$profile_source" show "$profile_revision:patches/$patch" | git -C "$tree" apply -
+    done < "$scratch/tests/fran-runtime-series"
     make -C "$tree" -j"$jobs" CC="/usr/bin/clang -isysroot \"$sdk\"" mac32
     make -C "$tree" -j"$jobs" app
     "$tree/bin/mac32" selftest

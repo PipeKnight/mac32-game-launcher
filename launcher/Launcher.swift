@@ -453,7 +453,7 @@ private struct SteamGamesView: View {
                             HStack {
                                 Text(game.name)
                                 Spacer()
-                                Text("Steam \(game.appID) · \(game.app.lastPathComponent)")
+                                Text(game.selectionLabel)
                                     .foregroundStyle(.secondary)
                             }
                             .contentShape(Rectangle())

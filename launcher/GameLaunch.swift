@@ -422,14 +422,22 @@ struct PreparedGame: Sendable {
             PixelHeroesProfile.steam, ConditionZeroProfile.steam, SourceProfile.steam, TitanSoulsProfile.steam,
             ASAMUProfile.steam, PikunikuProfile.steam, GreatPerhapsProfile.steam, BlackBookProfile.steam,
             GameProfileCatalog.thomasWasAlone, BabaIsYouProfile.steam, BlasphemousProfile.steam,
-            BotaniculaProfile.steam, ChildrenOfMortaProfile.steam, DeusExHRProfile.steam,
+            BotaniculaProfile.steam, ChildrenOfMortaProfile.steam, DeusExHRProfile.steam, FranBowProfile.steam,
         ].contains(profile)
         let relaunch = isolatedRelaunch || profile.needsWritableBundleRoot
             ? #"(deny process-exec (literal "/usr/bin/open"))"# : ""
         let preferences = profile.usesHelperPreferences ? "" :
             #"(deny mach-lookup (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon"))"#
-        let originalSettings = profile == DeusExHRProfile.steam
-            ? #"(deny file-read* (subpath (param "ORIGINAL_SETTINGS")))"# : ""
+        let support = userHome.appending(path: "Library/Application Support")
+        let original: URL?
+        if profile == DeusExHRProfile.steam {
+            original = support.appending(path: "Feral Interactive")
+        } else if profile == FranBowProfile.steam {
+            original = support.appending(path: profile.bundleID)
+        } else {
+            original = nil
+        }
+        let originalSettings = original == nil ? "" : #"(deny file-read* (subpath (param "ORIGINAL_SETTINGS")))"#
         let sandbox = """
             (version 1) (allow default) (deny file-write*)
              (allow file-write* (subpath (param "PROFILE")) (subpath (param "TEMP")) (literal "/dev/null"))
@@ -471,9 +479,10 @@ struct PreparedGame: Sendable {
                               "-D", "TEMP=\(try sandboxPath(temporary))",
                               "-D", "INSTALL=\(try sandboxPath(install))",
                               "-D", "STEAM_USERDATA=\(steamUserdataPath)"]
-        if profile == DeusExHRProfile.steam {
-            let original = userHome.appending(path: "Library/Application Support/Feral Interactive")
-            parameters += ["-D", "ORIGINAL_SETTINGS=\(original.resolvingSymlinksInPath().path)"]
+        if let original {
+            let path = files.fileExists(atPath: original.path)
+                ? try sandboxPath(original) : original.resolvingSymlinksInPath().path
+            parameters += ["-D", "ORIGINAL_SETTINGS=\(path)"]
         }
         process.arguments = parameters + [command.path] + (process.arguments ?? [])
         return lock

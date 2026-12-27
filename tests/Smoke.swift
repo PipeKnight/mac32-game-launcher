@@ -382,6 +382,14 @@ enum Smoke {
         try expect(games.map(\.name) == ["Alpha", "Beta \"Mac\"", "Game 30"], "Steam display names parse or fall back to the folder")
         try expect(games.map { $0.app.lastPathComponent } == ["Primary.app", "External.app", "Legacy.app"],
                    "Steam finds direct and nested Mac bundles")
+        try expect(games[1].selectionLabel == "Steam 20 · External.app", "keep unique labels short")
+        let second = external.appending(path: "steamapps/common/Game 20/External.app/Contents")
+        try files.createDirectory(at: second, withIntermediateDirectories: true)
+        try Data("<plist version=\"1.0\"><dict/></plist>".utf8).write(to: second.appending(path: "Info.plist"))
+        let both = SteamLibrary.installedMacGames(at: primary, appID: "20")
+        try expect(both.count == 2 && Set(both.map(\.selectionLabel)) == [
+            "Steam 20 · Game 20/External.app", "Steam 20 · Nested/External.app"
+        ], "distinguish two same-named apps in one installation without displaying the library path")
         try Data(#""libraryfolders" {"#.utf8).write(to: libraries)
         try expect(SteamLibrary.installedMacGames(at: primary).map(\.appID) == ["10"],
                    "default Steam library works even when the external library list is invalid")
