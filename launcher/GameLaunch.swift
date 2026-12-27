@@ -189,7 +189,17 @@ struct PreparedGame: Sendable {
         let process = Process()
         process.currentDirectoryURL = app.deletingLastPathComponent()
         let backupDirectory = log.deletingLastPathComponent()
-        let temporary = backupDirectory.appending(path: "Temporary", directoryHint: .isDirectory)
+        // A session log path plus a UUID can exceed Darwin's Unix socket path limit.
+        let scratch = try profile.privateSocketName.map { name in
+            guard profile.isolatedOfflineSaves, !profile.isolatedSteamSaves,
+                  !profile.needsWritableBundleRoot, profile.runtime == .mac32 else {
+                throw LauncherError("A private socket requires an isolated offline game.")
+            }
+            return try PrivateSocketDirectory(socket: name)
+        }
+        var started = false
+        defer { if !started { scratch?.clean() } }
+        let temporary = scratch?.url ?? backupDirectory.appending(path: "Temporary", directoryHint: .isDirectory)
         let windowed = GameSetting.isWindowed(settings)
         try output.write(contentsOf: Data("Requested display mode: \(windowed ? "windowed" : "fullscreen")\n".utf8))
         var guestExecutable: URL?
@@ -280,6 +290,7 @@ struct PreparedGame: Sendable {
                 dataVolume?.detach(log: .nullDevice)
             }
             try? saveLock?.close()
+            scratch?.clean()
             terminated(result)
         }
 
@@ -323,6 +334,7 @@ struct PreparedGame: Sendable {
             }
             process.environment = environment
             try process.run()
+            started = true
         } catch {
             dataVolume?.detach(log: output)
             try SettingsChange.restore(changes)
@@ -356,12 +368,43 @@ struct PreparedGame: Sendable {
     ) throws -> FileHandle {
         let files = FileManager.default
         let userHome = files.homeDirectoryForCurrentUser
-        let root = profile.localProfileDirectory(in: profilesDirectory)
+        var root = profile.localProfileDirectory(in: profilesDirectory)
+        // Foundation can spell the Darwin temporary home as /var/... even
+        // when CFFIXED_USER_HOME was canonical. Resolve just that system alias.
+        if profile.privateSocketName != nil, profilesDirectory == nil, userHome.path.hasPrefix("/var/") {
+            guard try canonical(userHome) == "/private" + userHome.path else {
+                throw LauncherError("The offline game’s home contains an unexpected link.")
+            }
+            root = URL(fileURLWithPath: "/private" + root.path, isDirectory: true)
+        }
         let home = root.appending(path: "Home", directoryHint: .isDirectory)
         let saves = root.appending(path: "Saves", directoryHint: .isDirectory)
         let steam = home.appending(path: "Library/Application Support/Steam", directoryHint: .isDirectory)
         let requiredDirectories = [temporary, home.appending(path: "Library/Preferences")]
         let steamDirectories = profile.isolatedSteamSaves ? [saves, steam] : []
+        if profile.privateSocketName != nil {
+            // Refuse existing redirects before creating any directories in the persistent profile.
+            var ancestor = root
+            var entry = stat()
+            while lstat(ancestor.path, &entry) != 0 {
+                guard errno == ENOENT, ancestor.path != "/" else {
+                    throw LauncherError("Couldn’t inspect the offline game’s profile directory.")
+                }
+                ancestor.deleteLastPathComponent()
+            }
+            guard entry.st_mode & S_IFMT == S_IFDIR, try canonical(ancestor) == ancestor.path else {
+                throw LauncherError("The offline game’s profile directory contains a link.")
+            }
+            for path in [root, home, home.appending(path: "Library"), home.appending(path: "Library/Preferences")] {
+                var info = stat()
+                if lstat(path.path, &info) == 0 {
+                    guard info.st_mode & S_IFMT == S_IFDIR, info.st_uid == geteuid(),
+                          try canonical(path) == path.path else {
+                        throw LauncherError("The offline game’s profile must be a local directory without links.")
+                    }
+                } else if errno != ENOENT { throw LauncherError("Couldn’t inspect the offline game’s profile.") }
+            }
+        }
         for directory in requiredDirectories + steamDirectories {
             try files.createDirectory(at: directory, withIntermediateDirectories: true,
                                       attributes: [.posixPermissions: 0o700])
@@ -387,6 +430,10 @@ struct PreparedGame: Sendable {
         environment["HOME"] = home.path
         environment["CFFIXED_USER_HOME"] = home.path
         environment["TMPDIR"] = temporary.path
+        if let socket = profile.privateSocketName {
+            try isolateOfflineGuest(process, home: home, temporary: temporary, socket: socket, environment: &environment)
+            return lock
+        }
         let network: String
         if profile == SourceProfile.steam {
             network = """
@@ -486,6 +533,123 @@ struct PreparedGame: Sendable {
         }
         process.arguments = parameters + [command.path] + (process.arguments ?? [])
         return lock
+    }
+
+    // URL.resolvingSymlinksInPath can shorten /private/var back to /var.
+    // Use the same spelling as the Darwin socket and sandbox APIs.
+    private func canonical(_ url: URL) throws -> String {
+        guard let p = realpath(url.path, nil) else { throw LauncherError("Couldn’t resolve an offline game path.") }
+        defer { free(p) }
+        return String(cString: p)
+    }
+
+    private func isolateOfflineGuest(_ process: Process, home: URL, temporary: URL,
+                                     socket: String, environment: inout [String: String]) throws {
+        guard let command = process.executableURL else {
+            throw LauncherError("Couldn’t resolve the offline game’s launch paths.")
+        }
+        // Foundation can follow CFFIXED_USER_HOME. Protect the login home too,
+        // independently of the environment inherited by the launcher.
+        let user = try canonical(FileManager.default.homeDirectoryForCurrentUser)
+        var entry = passwd()
+        var result: UnsafeMutablePointer<passwd>?
+        var buffer = [CChar](repeating: 0, count: max(16_384, sysconf(_SC_GETPW_R_SIZE_MAX)))
+        let account = try buffer.withUnsafeMutableBufferPointer { bytes -> String in
+            guard getpwuid_r(geteuid(), &entry, bytes.baseAddress, bytes.count, &result) == 0,
+                  result != nil, let directory = entry.pw_dir, directory.pointee == 47 else {
+                throw LauncherError("Couldn’t resolve the account home directory.")
+            }
+            return try canonical(URL(fileURLWithPath: String(cString: directory)))
+        }
+        let local = try canonical(home)
+        let tmp = try canonical(temporary)
+        let game = try canonical(app)
+        let runtime = try canonical(command.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent())
+        let executable = try canonical(command)
+        guard user != "/", account != "/", runtime != "/", game != "/",
+              local == home.path, tmp == temporary.path, executable.hasPrefix(runtime + "/"),
+              local != user, !user.hasPrefix(local + "/"), local != account, !account.hasPrefix(local + "/"),
+              game != local, !game.hasPrefix(local + "/"), !local.hasPrefix(game + "/") else {
+            throw LauncherError("The offline game’s paths overlap or contain links.")
+        }
+        environment = environment.filter { key, _ in
+            ["HOME", "CFFIXED_USER_HOME", "SteamAppId", "SteamGameId", "MAC32_DISPLAY_MODE_POLICY",
+             "MAC32_GAME_DISPLAY_MODE"].contains(key) || profile.environment[key] != nil
+        }
+        environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        environment["TMPDIR"] = tmp
+        var parameters = ["-D", "PRIVATE=\(user)", "-D", "LOCAL=\(local)", "-D", "TEMP=\(tmp)",
+                          "-D", "GAME=\(game)", "-D", "RUNTIME=\(runtime)", "-D", "EXEC=\(executable)",
+                          "-D", "ENDPOINT=\(tmp)/\(socket)", "-D", "ACCOUNT=\(account)"]
+        // realpath needs metadata on ancestors, even where reading files is denied.
+        var parents = Set<String>()
+        for path in [local, game, runtime, tmp] {
+            var parent = (path as NSString).deletingLastPathComponent
+            while parent == user || parent.hasPrefix(user + "/") || parent == account || parent.hasPrefix(account + "/") {
+                parents.insert(parent)
+                parent = (parent as NSString).deletingLastPathComponent
+            }
+        }
+        var policy = #"""
+            (version 1) (allow default)
+            (deny file-read* (subpath (param "PRIVATE")) (subpath (param "ACCOUNT")))
+            (allow file-read* (subpath (param "GAME")) (subpath (param "RUNTIME"))
+                (subpath (param "LOCAL")) (subpath (param "TEMP")))
+            (deny file-write*)
+            (allow file-write* (subpath (param "LOCAL")) (subpath (param "TEMP")) (literal "/dev/null"))
+            (deny file-write* (subpath (param "GAME")) (subpath (param "RUNTIME")))
+            (deny mach-lookup (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon")
+                (global-name-regex #"[sS][tT][eE][aA][mM]"))
+            (deny process-exec) (allow process-exec (literal (param "EXEC")))
+            (deny process-fork) (deny signal (target others))
+            (deny network*)
+            (allow network-bind (local unix-socket (literal (param "ENDPOINT"))))
+            (allow network-inbound (local unix-socket (literal (param "ENDPOINT"))))
+            (allow network-outbound (remote unix-socket (literal (param "ENDPOINT"))))
+            """#
+        for (index, path) in parents.sorted().enumerated() {
+            parameters += ["-D", "P\(index)=\(path)"]
+            policy += "\n(allow file-read-metadata (literal (param \"P\(index)\")))"
+        }
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        process.arguments = parameters + ["-p", policy, executable] + (process.arguments ?? [])
+    }
+}
+
+// Never reuse a previous socket or leave unpacked data in Logs.
+private struct PrivateSocketDirectory: Sendable {
+    let url: URL
+    private let device: dev_t
+    private let inode: ino_t
+
+    init(socket: String) throws {
+        let error = LauncherError("Couldn’t create a short, private temporary directory for the game.")
+        var path = [CChar](repeating: 0, count: Int(PATH_MAX))
+        let length = confstr(_CS_DARWIN_USER_TEMP_DIR, &path, path.count)
+        guard length > 1, length <= path.count, let base = realpath(path, nil) else { throw error }
+        defer { free(base) }
+        var template = (String(cString: base) + "/mac32.XXXXXX").utf8CString
+        guard !socket.isEmpty, socket.utf8.allSatisfy({ (97...122).contains($0) }),
+              template.count + 1 + socket.utf8.count <= MemoryLayout.size(ofValue: sockaddr_un().sun_path),
+              let name = template.withUnsafeMutableBufferPointer({ buffer in
+                  mkdtemp(buffer.baseAddress!).map { String(cString: $0) }
+              }) else { throw error }
+        var info = stat()
+        guard lstat(name, &info) == 0, info.st_uid == geteuid(),
+              info.st_mode & S_IFMT == S_IFDIR, info.st_mode & 0o777 == 0o700 else {
+            rmdir(name)
+            throw error
+        }
+        url = URL(fileURLWithPath: name, isDirectory: true)
+        device = info.st_dev
+        inode = info.st_ino
+    }
+
+    func clean() {
+        var info = stat()
+        guard lstat(url.path, &info) == 0, info.st_dev == device, info.st_ino == inode,
+              info.st_uid == geteuid(), info.st_mode & S_IFMT == S_IFDIR else { return }
+        try? FileManager.default.removeItem(at: url)
     }
 }
 
