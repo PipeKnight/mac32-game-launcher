@@ -15,6 +15,45 @@ enum Smoke {
     static func run() throws {
         let args = Array(CommandLine.arguments.dropFirst())
         switch args.first {
+        case "--helper-domain":
+            guard var profile = GameProfileCatalog.launchable.first(where: { $0.usesHelperPreferences && !$0.freshHelper }) else {
+                throw LauncherError("No preference-backed Steam profile.")
+            }
+            let first = try PreparedGame.signedHelperID(for: profile)
+            let second = try PreparedGame.signedHelperID(for: profile)
+            let fresh = try PreparedGame.signedHelperID(for: profile, freshPreferences: true)
+            try expect(first == second && fresh.hasPrefix(profile.helperID + ".test") && fresh != first,
+                       "stable preference domain with a fresh override")
+            profile.usesHelperPreferences = false
+            try expect(try PreparedGame.signedHelperID(for: profile) == profile.helperID, "ordinary profile unchanged")
+            profile.freshHelper = true
+            try expect(try PreparedGame.signedHelperID(for: profile).hasPrefix(profile.helperID + ".test"),
+                       "per-launch helpers remain fresh")
+            print(first)
+        case "--prepare-domain" where args.count == 3:
+            let identity = try GameIdentity.read(URL(fileURLWithPath: args[1]))
+            let profile = try identity.match()
+            try expect(profile.usesHelperPreferences && !profile.freshHelper && profile.runtime == .mac32,
+                       "expected a stable mac32 helper preference domain")
+            let contents = URL(fileURLWithPath: args[2]).appending(path: "Contents")
+            let logs = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: logs) }
+            let expected = try PreparedGame.signedHelperID(for: profile)
+            for fresh in [false, true, false] {
+                let game = try PreparedGame.prepare(
+                    identity, profile: profile, runtime: contents.appending(path: "Helpers/Mac32.app"),
+                    entitlements: contents.appending(path: "Resources/runtime.entitlements"),
+                    logs: logs, freshPreferences: fresh
+                )
+                let plist = game.executable.deletingLastPathComponent().deletingLastPathComponent()
+                    .appending(path: "Info.plist")
+                let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: plist), format: nil)
+                    as? [String: Any]
+                let id = info?["CFBundleIdentifier"] as? String ?? ""
+                try expect(fresh ? id.hasPrefix(profile.helperID + ".test") : id == expected,
+                           "signed helper has the expected preference domain")
+            }
+            print(expected)
         case "--supported-games" where args.count == 2:
             try checkSupportedGames(readme: args[1])
         case "--steam-library" where args.count == 1 || args.count == 2:
@@ -210,6 +249,7 @@ enum Smoke {
                 try expect(process.terminationReason == .exit && process.terminationStatus == 0, "normal game exit")
             }
         default:
+            try checkHelperDomains()
             try checkSettings()
             try checkRecommendedGridSettings()
             try checkFrameRate()
@@ -259,6 +299,43 @@ enum Smoke {
                 print("Matched \(profile.name) (\(profile.editionLabel))")
             }
             print("Smoke checks passed.")
+        }
+    }
+
+    static func checkHelperDomains() throws {
+        let files = FileManager.default
+        let dir = files.temporaryDirectory.appending(path: UUID().uuidString)
+        try files.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: dir) }
+        func identifier(_ home: URL?) throws -> String {
+            let process = Process()
+            let pipe = Pipe()
+            process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+            process.arguments = ["--helper-domain"]
+            var env = ProcessInfo.processInfo.environment
+            env["CFFIXED_USER_HOME"] = home?.path
+            if let home { env["HOME"] = home.path }
+            process.environment = env
+            process.standardOutput = pipe
+            try process.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            try expect(process.terminationStatus == 0, "helper domain probe exited normally")
+            return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let other = dir.appending(path: "second home")
+        try files.createDirectory(at: other, withIntermediateDirectories: false)
+        let alias = dir.appending(path: "link")
+        try files.createSymbolicLink(at: alias, withDestinationURL: other)
+        let normal = try identifier(nil)
+        let a = try identifier(dir)
+        let b = try identifier(other)
+        let again = try identifier(alias)
+        let prefix = normal + ".home"
+        try expect(!normal.isEmpty && a != b && b == again, "distinct homes and a stable canonical domain")
+        for id in [a, b] {
+            try expect(id.hasPrefix(prefix) && id.count == prefix.count + 32 && id.suffix(32).allSatisfy(\.isHexDigit),
+                       "alternate domain excludes the local path")
         }
     }
 
