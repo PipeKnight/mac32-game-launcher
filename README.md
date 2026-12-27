@@ -2,7 +2,7 @@
 
 A native Apple silicon launcher for legacy Mac games. It runs original 32-bit game code, supports selected replacement engines and offers display and save fixes for games that already run under Rosetta.
 
-**[Download Preview 42 for Apple silicon](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.2.11)** · [DMG](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.11/Mac32-Game-Launcher-Preview-42.dmg) · [ZIP](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.11/Mac32-Game-Launcher-Preview-42.zip) · [SHA-256](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.11/SHA256SUMS)
+**[Download Preview 43 for Apple silicon](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.2.12)** · [DMG](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.12/Mac32-Game-Launcher-Preview-43.dmg) · [ZIP](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.12/Mac32-Game-Launcher-Preview-43.zip) · [SHA-256](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.12/SHA256SUMS)
 
 Requires macOS 15 or later and Rosetta. Open the DMG and drag the app to Applications, or extract the ZIP. Both contain the same ad-hoc signed, unnotarized app. Games are not included.
 
@@ -16,7 +16,7 @@ Requires macOS 15 or later and Rosetta. Open the DMG and drag the app to Applica
 
 ## Supported Games
 
-Preview 42 (v0.2.11) lists **34 Mac editions** tested on Apple M4, macOS 15.7.7. Of these, 28 need compatibility fixes. The six marked **Optional** are listed for specific display or storage improvements even when the game runs directly. Steam numbers are **App ID / build ID**.
+Preview 43 (v0.2.12) lists **35 Mac editions** tested on Apple M4, macOS 15.7.7. Of these, 29 need compatibility fixes. The six marked **Optional** are listed for specific display or storage improvements even when the game runs directly. Steam numbers are **App ID / build ID**.
 
 | Game | Status |
 | --- | --- |
@@ -36,6 +36,7 @@ Preview 42 (v0.2.11) lists **34 Mac editions** tested on Apple M4, macOS 15.7.7.
 | Deus Ex: Human Revolution – Director’s Cut<br>Steam `238010` / `235963` · Mac `1.0 (1.0)` | Local saves and loading work. Colour restored after the intro on M4. |
 | DiRT 3 Complete Edition<br>Steam `321040` / `3617310` · Mac `1.0.3 (92701.18470.3)` | Launches with Steam; profiles save and load. |
 | DiRT Showdown<br>Steam `201700` / `766171` · Mac `1.1.1` | Faster rendering and an optional M4 Retina preset. Local profiles save and load. Audio is muted. |
+| Fran Bow (Game Maker Legacy)<br>Steam `362680` / `11189293` · Mac `3.0.1` | The 32-bit version launches fullscreen or in a window. Continue restores local autosaves. |
 | Genital Jousting<br>Steam `469820` / `4058690` · Unity `5.5.1f1` | Story Mode saves locally and Continue restores the scene. |
 | GRID (boxed DVD edition)<br>Mac `1.0 (32756)` · Feral type `0` | Launches offline; profiles save and load. |
 | GRID (standalone, extracted data)<br>Mac `1.0 (32756)` | Launches; race records save and load. |
@@ -56,6 +57,8 @@ Preview 42 (v0.2.11) lists **34 Mac editions** tested on Apple M4, macOS 15.7.7.
 | Windward<br>Steam `326410` / `1897873` · Unity `4.7.0f1` | Launches; solo campaigns save and load. |
 
 **Counter-Strike: Source:** Start Steam and select the game under **Installed Steam Games…** or choose `cstrike/gameinfo.txt`. Use **Create Server** for a local game. Online servers are disabled. The launcher includes a small replacement entry point that loads the installed Mac libraries and shaders. No separate Half-Life 2 installation is needed.
+
+**Fran Bow:** In **Installed Steam Games…**, choose `Fran Bow GameMaker/FranBow.app` for **Game Maker Legacy**. The other `FranBow.app` is the default Unity version and runs natively on Apple silicon. Legacy progress and preferences share a local `savedata.ini` under the launcher’s `Profiles/362680/Home`. When **Run in a window** changes an existing file, the launcher backs it up as `savedata.original.ini` beside the session log. Restoring that file also restores the older progress. Steam achievements are unverified.
 
 **Half-Life and Counter-Strike 1.6:** Steam supplies the same 32-bit `hl_osx` for both. Use **Installed Steam Games…** to select the game. These offline profiles require a separate arm64 Xash3D engine and matching game libraries under `~/Library/Application Support/Mac32 Game Launcher/Compatibility/GoldSrc/70/` or `10/`, respectively. Those components are not included in the DMG or ZIP.
 
@@ -106,7 +109,7 @@ The signed helper runs 40 i386 tests during a normal build. They include direct 
 
 Run `bash tests/check-archive.sh "/path/to/Mac32 Game Launcher.app"` to check a local ZIP round trip, including the extracted app’s signature, runtime digests, notices and build paths.
 
-The [Preview 42 runtime source archive](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.11/Mac32-Preview-42-Runtime-Source.tar.gz) contains all three modified mac32 programs under GPL-3.0-or-later, with the patches already applied, the Source entry point, LLVM library sources, third-party notices and a standalone build script. Extract to a path without spaces and run `bash build.sh` in the extracted directory. Building these components does not require the private game profiles. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
+The [Preview 43 runtime source archive](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.12/Mac32-Preview-43-Runtime-Source.tar.gz) contains all three modified mac32 programs under GPL-3.0-or-later, with the patches already applied, the Source entry point, LLVM library sources, third-party notices and a standalone build script. Extract to a path without spaces and run `bash build.sh` in the extracted directory. Building these components does not require the private game profiles. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
 
 The Intel helper allows dynamic loading of Valve's signed Steam client library from the user's installation. mac32 checks its Valve code-signing requirement before loading it. The native launcher keeps standard library validation.
 

@@ -8,8 +8,13 @@ enum SteamLibrary {
         let name: String
         let app: URL
         let build: String?
+        var showParent = false
 
         var id: URL { app }
+        var selectionLabel: String {
+            let parent = showParent ? app.deletingLastPathComponent().lastPathComponent + "/" : ""
+            return "Steam \(appID) · \(parent)\(app.lastPathComponent)"
+        }
     }
 
     static func installedMacGames(
@@ -50,8 +55,12 @@ enum SteamLibrary {
             if let data = GameProfileCatalog.dataGameSelection(in: install, steamID: id) {
                 return [Game(appID: id, name: name, app: data, build: state["buildid"]?.text)]
             }
-            return apps(in: install, below: install, depth: 2).map {
-                Game(appID: id, name: name, app: $0, build: state["buildid"]?.text)
+            let bundles = apps(in: install, below: install, depth: 2)
+            let byFilename = Dictionary(grouping: bundles, by: \.lastPathComponent)
+            return bundles.map { app in
+                // A game may ship two identically named apps in different folders.
+                Game(appID: id, name: name, app: app, build: state["buildid"]?.text,
+                     showParent: (byFilename[app.lastPathComponent]?.count ?? 0) > 1)
             }
         }
     }
