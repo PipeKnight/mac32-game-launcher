@@ -56,6 +56,8 @@ struct GameProfile: Equatable, Sendable {
     var runtime: GameRuntime = .mac32
     var localEdition: String? = nil
     var steamBuild: String? = nil
+    // An isolated offline guest may use a single named Unix socket in its own TMPDIR.
+    var privateSocketName: String? = nil
 
     var sessionPrefix: String { steamID ?? standaloneID }
     func localProfileDirectory(in profiles: URL? = nil) -> URL {
