@@ -48,7 +48,7 @@ Preview 49 (v0.2.18) lists **36 Mac editions** tested on Apple M4, macOS 15.7.7.
 | LEGO Star Wars: The Complete Saga<br>Steam `32440` / `1017673` · Mac `1.2.1 (124676.25672)` | Windowed launch; saving and loading work. |
 | LEGO The Hobbit<br>Steam `285160` / `475949` · Mac `1.0 (84019.17378)` | Windowed launch; campaign slots save and load. |
 | Pikuniku<br>Steam `572890` / `3541072` · Mac `1.0.5` | Optional · Keeps local checkpoints separate from Steam Cloud. |
-| Pixel Heroes: Byte & Magic<br>Steam `338320` / `25388759` · Mac `2.015` | Optional · Keeps windowed mode after the splash screen and saves campaigns separately. |
+| Pixel Heroes: Byte & Magic<br>Steam `338320` / `25388759` · Mac `2.015` | Optional · Reads game data without write access and saves campaigns separately. |
 | Sid Meier’s Civilization IV<br>Steam `34440` / `494450` · Mac `1.74` | Launches; autosaves can be loaded. |
 | The Binding of Isaac<br>Steam `113200` / `624794` · Mac `1.0.0.0` | Eternal Edition v1.666 launches fullscreen or in a window. Stats persist between launches. |
 | The Great Perhaps<br>Steam `1016930` / `4085964` · `1.32.14` | Restores missing menu controls and fixes quitting. |
