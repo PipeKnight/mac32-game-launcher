@@ -1,0 +1,179 @@
+diff --git a/src/dirt3_gamepad.m b/src/dirt3_gamepad.m
+--- a/src/dirt3_gamepad.m
++++ b/src/dirt3_gamepad.m
+@@ -1,4 +1,4 @@
+-// Expose one modern controller to DiRT 3's original input backend. The
++// Expose one modern controller to the original DiRT 3 or GRID input backend. The
+ // synthetic device and HID values exist only inside the guest's callbacks.
+ #import <AppKit/AppKit.h>
+ #import <GameController/GameController.h>
+@@ -14,11 +14,22 @@
+     button_x, button_a, button_b, button_y, left_shoulder, right_shoulder,
+     back, start, left_thumb, right_thumb,
+     left_x, left_y, right_x, right_y, left_trigger, right_trigger, hat,
+-    control_count
++    dpad_up, dpad_down, dpad_left, dpad_right, control_count
+ };
+-static const uint8_t usages[] = {1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 48, 49, 50, 53, 51, 52, 57};
++static const uint8_t usages[control_count] = {1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 48, 49, 50, 53, 51, 52, 57};
+ 
++// GRID 1.0 uses the Feral wired Xbox 360 layout. Sticks are signed,
++// triggers are independent and the D-pad is four buttons, not a hat.
++static const uint8_t grid_usages[control_count] = {
++    [button_a] = 1, [button_b] = 2, [button_x] = 3, [button_y] = 4,
++    [left_shoulder] = 5, [right_shoulder] = 6, [left_thumb] = 7, [right_thumb] = 8,
++    [start] = 9, [back] = 10, [dpad_up] = 12, [dpad_down] = 13, [dpad_left] = 14, [dpad_right] = 15,
++    [left_x] = 48, [left_y] = 49, [left_trigger] = 50,
++    [right_x] = 51, [right_y] = 52, [right_trigger] = 53,
++};
++
+ static struct {
++    bool grid;
+     IOHIDManagerRef manager;
+     IOHIDDeviceCallback matching, removal;
+     IOHIDValueCallback input;
+@@ -42,6 +53,7 @@
+     CFSTR("mac32 pad L3"), CFSTR("mac32 pad R3"), CFSTR("mac32 pad LX"), CFSTR("mac32 pad LY"),
+     CFSTR("mac32 pad RX"), CFSTR("mac32 pad RY"), CFSTR("mac32 pad LT"), CFSTR("mac32 pad RT"),
+     CFSTR("mac32 pad D-pad"),
++    CFSTR("mac32 pad Up"), CFSTR("mac32 pad Down"), CFSTR("mac32 pad Left"), CFSTR("mac32 pad Right"),
+ };
+ 
+ static _Thread_local struct {
+@@ -62,6 +74,17 @@
+ CFTypeRef dirt3_gamepad_property(IOHIDDeviceRef device, CFStringRef key)
+ {
+     if (device != DEVICE) return IOHIDDeviceGetProperty(device, key);
++    if (bridge.grid) {
++        static NSDictionary *grid_properties;
++        static dispatch_once_t once;
++        dispatch_once(&once, ^{
++            grid_properties = [@{@kIOHIDVendorIDKey: @0x045e, @kIOHIDProductIDKey: @0x028e,
++                @kIOHIDPrimaryUsagePageKey: @1, @kIOHIDPrimaryUsageKey: @5,
++                @kIOHIDProductKey: @"Xbox 360 Controller", @kIOHIDTransportKey: @"USB",
++                @kIOHIDLocationIDKey: @0x4d330001} retain];
++        });
++        return (CFTypeRef)grid_properties[(NSString *)key];
++    }
+     if (CFEqual(key, CFSTR(kIOHIDLocationIDKey))) return bridge.stadia_location;
+     if (bridge.stadia_transport && CFEqual(key, CFSTR(kIOHIDTransportKey))) return bridge.stadia_transport;
+     static NSDictionary *properties;
+@@ -94,13 +117,14 @@
+ uint32_t dirt3_gamepad_element_usage(IOHIDElementRef element)
+ {
+     int index = element_index(element);
+-    return index >= 0 ? usages[index] : IOHIDElementGetUsage(element);
++    if (index < 0) return IOHIDElementGetUsage(element);
++    return (bridge.grid ? grid_usages : usages)[index];
+ }
+ 
+ uint32_t dirt3_gamepad_element_usage_page(IOHIDElementRef element)
+ {
+     int index = element_index(element);
+-    return index >= 0 ? (index < left_x ? 9 : 1) : IOHIDElementGetUsagePage(element);
++    return index >= 0 ? (index < left_x || index >= dpad_up ? 9 : 1) : IOHIDElementGetUsagePage(element);
+ }
+ 
+ IOHIDElementRef dirt3_gamepad_value_element(IOHIDValueRef value)
+@@ -118,7 +142,10 @@
+     return value == VALUE ? sample.time : IOHIDValueGetTimeStamp(value);
+ }
+ 
+-static int stick(float value) { return (int)lroundf((value + 1.f) * 127.5f); }
++static int stick(float value)
++{
++    return bridge.grid ? (int)lroundf(value * 32767.f) : (int)lroundf((value + 1.f) * 127.5f);
++}
+ static int trigger(float value) { return (int)lroundf(value * 255.f); }
+ 
+ static void read_gamepad(GCExtendedGamepad *pad, int current[control_count])
+@@ -146,6 +173,13 @@
+     current[right_y] = stick(-pad.rightThumbstick.yAxis.value);
+     current[left_trigger] = trigger(pad.leftTrigger.value);
+     current[right_trigger] = trigger(pad.rightTrigger.value);
++    if (bridge.grid) {
++        current[dpad_up] = pad.dpad.up.isPressed;
++        current[dpad_down] = pad.dpad.down.isPressed;
++        current[dpad_left] = pad.dpad.left.isPressed;
++        current[dpad_right] = pad.dpad.right.isPressed;
++        return;
++    }
+     static const int hats[3][3] = {{5, 4, 3}, {6, 8, 2}, {7, 0, 1}};
+     int x = pad.dpad.right.isPressed - pad.dpad.left.isPressed;
+     int y = pad.dpad.up.isPressed - pad.dpad.down.isPressed;
+@@ -158,7 +192,9 @@
+     int current[control_count] = {0};
+     read_gamepad(pad, current);
+     uint64_t now = mach_absolute_time();
++    const uint8_t *layout = bridge.grid ? grid_usages : usages;
+     for (int i = 0; i < control_count && bridge.input; ++i) {
++        if (!layout[i]) continue;
+         if (bridge.initialized && current[i] == bridge.previous[i]) continue;
+         sample.element = (IOHIDElementRef)element_tokens[i];
+         sample.value = current[i];
+@@ -227,6 +263,18 @@
+     atomic_store_explicit(&stadia_location_id, location_id(location), memory_order_relaxed);
+ }
+ 
++static bool grid_supports_controller(GCController *controller)
++{
++    return [controller.extendedGamepad isKindOfClass:GCXboxGamepad.class] ||
++        [controller.productCategory isEqualToString:GCProductCategoryXboxOne];
++}
++
++static bool grid_frontmost(void)
++{
++    // GRID's native Carbon queue can consume activation before NSApp sees it.
++    return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == getpid();
++}
++
+ static void update_gamepad(void)
+ {
+     if (!bridge.matching || !bridge.input) return;
+@@ -241,6 +289,7 @@
+     if (!bridge.controller) {
+         for (GCController *candidate in controllers) {
+             if (!candidate.extendedGamepad || uses_native_dualsense(candidate)) continue;
++            if (bridge.grid && !grid_supports_controller(candidate)) continue;
+             bridge.controller = [candidate retain];
+             CFStringRef transport = NULL;
+             CFNumberRef location = copy_stadia_location(candidate, &transport);
+@@ -249,19 +298,26 @@
+                 [(NSString *)transport UTF8String]);
+             bridge.initialized = false;
+             bridge.matching(bridge.matching_context, kIOReturnSuccess, bridge.manager, DEVICE);
+-            LOG("DiRT 3 gamepad: %s through macOS Game Controller\n", candidate.vendorName.UTF8String ?: "Gamepad");
++            if (bridge.grid) LOG("GRID gamepad: Xbox via macOS Game Controller (Xbox 360 layout)\n");
++            else LOG("DiRT 3 gamepad: %s through macOS Game Controller\n", candidate.vendorName.UTF8String ?: "Gamepad");
+             break;
+         }
+     }
+-    if (bridge.controller) deliver_input(NSApp.isActive ? bridge.controller.extendedGamepad : nil);
++    if (bridge.controller) {
++        bool active = bridge.grid ? grid_frontmost() : NSApp.isActive;
++        deliver_input(active ? bridge.controller.extendedGamepad : nil);
++    }
+ }
+ 
+ // Both Feral's HID manager and AppKit's controller backend run on the main
+ // run loop. Keep guest callbacks there and also detect unplug/reconnect.
+ static bool use_bridge(IOHIDManagerRef manager)
+ {
+-    return [NSThread isMainThread] && dirt3_version_patch_active() &&
+-        (!bridge.manager || bridge.manager == manager);
++    if (![NSThread isMainThread] || (bridge.manager && bridge.manager != manager)) return false;
++    const char *grid = getenv("MAC32_GRID_COMPAT_INPUT");
++    const char *profile = getenv("MAC32_DISPLAY_MODE_POLICY");
++    bridge.grid = grid && !strcmp(grid, "1") && profile && !strcmp(profile, "grid");
++    return bridge.grid || dirt3_version_patch_active();
+ }
+ 
+ void dirt3_gamepad_matching(IOHIDManagerRef manager, IOHIDDeviceCallback callback, void *context)
+@@ -287,6 +343,7 @@
+     bridge.input = callback;
+     bridge.input_context = context;
+     if (!bridge.timer && callback) {
++        if (bridge.grid) LOG("GRID gamepad: monitoring Xbox controllers via macOS Game Controller\n");
+         bridge.timer = [NSTimer timerWithTimeInterval:1.0 / 120.0 repeats:YES block:^(NSTimer *timer) {
+             update_gamepad();
+         }];

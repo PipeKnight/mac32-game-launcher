@@ -119,6 +119,11 @@ if [[ "$(git -C "$LLVM" rev-parse HEAD)" != "$llvm_revision" || -n "$(git -C "$L
     exit 1
 fi
 
+# Exercise the shared input bridge with a software controller outside the helpers.
+/usr/bin/clang -arch x86_64 -isysroot "$sdk" -I"$runtime/src" "$project/tests/grid_xbox.m" \
+    -framework AppKit -framework GameController -framework IOKit -o "$scratch/grid_xbox"
+"$scratch/grid_xbox"
+
 # Split before compiling so the default helper and guest libraries remain unchanged.
 nested="$scratch/nested"
 cp -R "$runtime" "$nested"
