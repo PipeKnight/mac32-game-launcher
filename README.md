@@ -2,7 +2,7 @@
 
 A native Apple silicon launcher for legacy Mac games. It runs original 32-bit game code, supports selected replacement engines and offers display and save fixes for games that already run under Rosetta.
 
-**[Download Preview 48 for Apple silicon](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.2.17)** · [DMG](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.17/Mac32-Game-Launcher-Preview-48.dmg) · [ZIP](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.17/Mac32-Game-Launcher-Preview-48.zip) · [SHA-256](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.17/SHA256SUMS)
+**[Download Preview 49 for Apple silicon](https://github.com/PipeKnight/mac32-game-launcher/releases/tag/v0.2.18)** · [DMG](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.18/Mac32-Game-Launcher-Preview-49.dmg) · [ZIP](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.18/Mac32-Game-Launcher-Preview-49.zip) · [SHA-256](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.18/SHA256SUMS)
 
 Requires macOS 15 or later and Rosetta. Open the DMG and drag the app to Applications, or extract the ZIP. Both contain the same ad-hoc signed, unnotarized app. Games are not included.
 
@@ -16,7 +16,7 @@ Requires macOS 15 or later and Rosetta. Open the DMG and drag the app to Applica
 
 ## Supported Games
 
-Preview 48 (v0.2.17) lists **36 Mac editions** tested on Apple M4, macOS 15.7.7. Of these, 30 need compatibility fixes. The six marked **Optional** are listed for specific display or storage improvements even when the game runs directly. Steam numbers are **App ID / build ID**.
+Preview 49 (v0.2.18) lists **36 Mac editions** tested on Apple M4, macOS 15.7.7. Of these, 30 need compatibility fixes. The six marked **Optional** are listed for specific display or storage improvements even when the game runs directly. Steam numbers are **App ID / build ID**.
 
 | Game | Status |
 | --- | --- |
@@ -48,7 +48,7 @@ Preview 48 (v0.2.17) lists **36 Mac editions** tested on Apple M4, macOS 15.7.7.
 | LEGO Star Wars: The Complete Saga<br>Steam `32440` / `1017673` · Mac `1.2.1 (124676.25672)` | Windowed launch; saving and loading work. |
 | LEGO The Hobbit<br>Steam `285160` / `475949` · Mac `1.0 (84019.17378)` | Windowed launch; campaign slots save and load. |
 | Pikuniku<br>Steam `572890` / `3541072` · Mac `1.0.5` | Optional · Keeps local checkpoints separate from Steam Cloud. |
-| Pixel Heroes: Byte & Magic<br>Steam `338320` / `25388759` · Mac `2.015` | Optional · Reads game data without write access and saves campaigns separately. |
+| Pixel Heroes: Byte & Magic<br>Steam `338320` / `25388759` · Mac `2.015` | Optional · Keeps windowed mode after the splash screen and saves campaigns separately. |
 | Sid Meier’s Civilization IV<br>Steam `34440` / `494450` · Mac `1.74` | Launches; autosaves can be loaded. |
 | The Binding of Isaac<br>Steam `113200` / `624794` · Mac `1.0.0.0` | Eternal Edition v1.666 launches fullscreen or in a window. Stats persist between launches. |
 | The Great Perhaps<br>Steam `1016930` / `4085964` · `1.32.14` | Restores missing menu controls and fixes quitting. |
@@ -86,12 +86,12 @@ resolution and aspect ratio. Borderlands keeps its original startup settings.
   - Preview 42 fixes a problem where the game offered to create a new profile even though a local save existed. On the title screen press Return and select your existing profile under **Load Profile**. The launcher leaves Steam Cloud saves untouched.
   - Clearing the checkbox stops applying the preset. The game retains its last settings. To restore earlier settings, quit the game, choose **Show Logs** and find `showdown-display.before.xml` in the session that changed them. Copy that backup to `~/Library/Application Support/Mac32 Game Launcher/Profiles/201700/Home/Library/Application Support/com.vpltd.Dirt/GameDocuments/My Games/DiRT Showdown/hardwaresettings/` as `hardware_settings_config.xml`. A fresh profile has no previous file to back up. Saves stay in the local launcher profile, separate from Steam Cloud.
 - **GRID (extracted data):** the launcher turns off GRID’s legacy startup update check. If it changes an existing file, the original is backed up as `grid-preferences.before.xml` beside the session log. Use the original Feral options window for graphics settings. If the game window stays behind the launcher, activate GRID from the Dock.
-- **GRID 1.0 Xbox input (development build only):** connect one Xbox controller in macOS, bring GRID to the front and press A. The game uses its Xbox 360 layout. If input is missing, check **Show Logs** for the two lines starting with `GRID gamepad:` and share just those lines with your controller model, connection type and macOS version. Menu input was tested with a software controller. Physical Xbox One S and Series controllers still need verification.
+- **GRID 1.0 Xbox input (experimental):** connect one Xbox controller in macOS, bring GRID to the front and press A. The game uses its Xbox 360 layout. If input is missing, check **Show Logs** for any lines containing `GRID gamepad:` and share just those lines with your controller model, connection type and macOS version. Menu input was tested with a software controller. Physical Xbox One S and Series controllers still need verification.
 - **GRID 2:** **Apply recommended settings** sets fullscreen `1512 × 982`, Low quality and 2× MSAA on the tested Retina desktop. It requires GRID 2 to have created its preferences. The launcher backs up `Preferences Data` as `grid2-preferences.before.xml` beside the session log. To undo the preset, close the game and restore that backup to `~/Library/Application Support/Feral Interactive/Grid 2/Preferences Data`.
 - GRID 2’s separate Cloth and Water switch disables tessellation in an existing graphics XML without changing its resolution or AA. It backs up the XML as `hardware_settings_config.before.xml`; restore it to `HardwareSettings/hardware_settings_config.xml` inside the GRID 2 settings directory. Both switches start off. You can also set Cloth and Water to **Low** in-game.
 - **Genital Jousting:** use Left and Right to navigate, then hold Down to select. **Run in a window** applies to the isolated local options. Story Mode was tested with the keyboard. Online multiplayer and controllers remain unverified.
 - **Pikuniku:** starting with Preview 48, **Run in a window** requests 1280 × 720 to leave room for the title bar on a 1512 × 982 desktop. Clear the checkbox to return to fullscreen. Both modes use the same local checkpoints.
-- **Pixel Heroes: Byte & Magic (Preview 49 development build only):** check **Run in a window** to keep the title screen windowed after the splash screen. A new local profile starts at 980 × 740 in windowed mode. Existing profiles keep their saved window size. Clear the checkbox to play fullscreen. Both modes use the same local campaigns. In-game Exit still needs verification in both modes.
+- **Pixel Heroes: Byte & Magic (Preview 49):** check **Run in a window** to keep the title screen windowed after the splash screen. A new local profile starts at 980 × 740 in windowed mode. Existing profiles keep their saved window size. Clear the checkbox to play fullscreen. Both modes use the same local campaigns. In-game Exit still needs verification in both modes.
 - **Borderlands and the other Unity games:** use the original graphics controls. The game card lists tested settings for each edition.
 
 After Play, **Session Report…** shows the edition, launcher and OS versions, runtime, selected options and exit result. Copy these details into a bug report. **Show Logs** opens the local logs under `~/Library/Logs/Mac32 Game Launcher/`. The raw `session.log` can include personal information and is excluded from the report.
@@ -120,7 +120,7 @@ The signed helper runs 40 i386 tests during a normal build. They include direct 
 
 Run `bash tests/check-archive.sh "/path/to/Mac32 Game Launcher.app"` to check a local ZIP round trip, including the extracted app’s signature, runtime digests, notices and build paths.
 
-The [Preview 48 runtime source archive](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.17/Mac32-Preview-48-Runtime-Source.tar.gz) contains all three modified mac32 programs under GPL-3.0-or-later, with the patches already applied, the Source entry point, LLVM library sources, third-party notices and a standalone build script. Extract to a path without spaces and run `bash build.sh` in the extracted directory. Building these components does not require the private game profiles. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
+The [Preview 49 runtime source archive](https://github.com/PipeKnight/mac32-game-launcher/releases/download/v0.2.18/Mac32-Preview-49-Runtime-Source.tar.gz) contains all three modified mac32 programs under GPL-3.0-or-later, with the patches already applied, the Source entry point, LLVM library sources, third-party notices and a standalone build script. Extract to a path without spaces and run `bash build.sh` in the extracted directory. Building these components does not require the private game profiles. No game or Steam binaries are bundled. Follow the [porting guide](https://github.com/PipeKnight/dirt3-apple-silicon-launcher/blob/main/PORTING-GUIDE.md) when validating another build.
 
 The Intel helper allows dynamic loading of Valve's signed Steam client library from the user's installation. mac32 checks its Valve code-signing requirement before loading it. The native launcher keeps standard library validation.
 
